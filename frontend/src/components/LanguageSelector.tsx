@@ -4,13 +4,6 @@ import { Languages } from "lucide-react";
 
 export const SUPPORTED_LANGUAGES: { code: string; label: string; native: string }[] = [
   { code: "Kannada",   label: "Kannada",   native: "ಕನ್ನಡ" },
-  { code: "Hindi",     label: "Hindi",     native: "हिंदी" },
-  { code: "Tamil",     label: "Tamil",     native: "தமிழ்" },
-  { code: "Telugu",    label: "Telugu",    native: "తెలుగు" },
-  { code: "Malayalam", label: "Malayalam", native: "മലയാളം" },
-  { code: "Marathi",   label: "Marathi",   native: "मराठी" },
-  { code: "Bengali",   label: "Bengali",   native: "বাংলা" },
-  { code: "Gujarati",  label: "Gujarati",  native: "ગુજરાતી" },
   { code: "English",   label: "English",   native: "English" },
 ];
 
@@ -21,12 +14,13 @@ interface LanguageSelectorProps {
 
 export default function LanguageSelector({ currentLanguage, onLanguageChange }: LanguageSelectorProps) {
   return (
-    <div className="flex items-center space-x-2 bg-[#0f1923] border border-[#1e3a50] p-2 rounded-xl">
-      <Languages className="w-4 h-4 text-[#00ff88] flex-shrink-0" />
+    <div className="flex items-center space-x-2 bg-[#0b110e] border border-[#24332a] px-2 min-h-[37px] rounded-lg">
+      <Languages className="w-4 h-4 text-[#28d782] flex-shrink-0" />
       <select
+        aria-label="Reply language"
         value={currentLanguage}
         onChange={(e) => onLanguageChange(e.target.value)}
-        className="bg-[#0a1018] text-[#e0e7ef] text-xs rounded-lg px-2 py-1 outline-none border border-[#152233] focus:border-[#00ff88] transition-colors cursor-pointer"
+        className="max-w-[125px] bg-[#0b110e] text-[#edf4ef] text-xs rounded px-1 py-1 cursor-pointer"
       >
         {SUPPORTED_LANGUAGES.map(l => (
           <option key={l.code} value={l.code}>

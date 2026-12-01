@@ -1,314 +1,245 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable react-hooks/set-state-in-effect */
 "use client";
-import { useState, useRef, useEffect } from "react";
-import ChatInterface from "@/components/ChatInterface";
-import NetworkGraph from "@/components/NetworkGraph";
-import HotspotMap from "@/components/HotspotMap";
-import AuditTrail from "@/components/AuditTrail";
-import LanguageSelector from "@/components/LanguageSelector";
-import { Database, Network, MapPin, Printer, History, LogOut, Shield, Sparkles, Plus, MessageSquare, ChevronLeft, ChevronRight } from "lucide-react";
-import { useReactToPrint } from "react-to-print";
-import { PrintableReport } from "@/components/PrintableReport";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, BarChart3, FileText, History, LogOut, MapPin, MessageSquare, Network, Plus, Printer } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import axios from "axios";
-import { apiFetch } from "@/lib/apiFetch";
+import { useReactToPrint } from "react-to-print";
+import AuditTrail from "@/components/AuditTrail";
+import ChatInterface from "@/components/ChatInterface";
+import HistoricalFirMap from "@/components/HistoricalFirMap";
+import HistoricalFirTrends from "@/components/HistoricalFirTrends";
+import LanguageSelector from "@/components/LanguageSelector";
+import NetworkGraph from "@/components/NetworkGraph";
+import { PrintableReport } from "@/components/PrintableReport";
+import { apiFetch, type DemoUser, type NetworkData, type QueryAnswer } from "@/lib/apiFetch";
+import styles from "./dashboard.module.css";
 
-interface SessionItem {
-  id: number;
-  title: string;
-  updated_at: string;
-  message_count: number;
-}
+type SessionItem = { id: number; title: string; message_count: number };
 
 export default function DashboardPage() {
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<DemoUser | null>(null);
   const [language, setLanguage] = useState("Kannada");
-  const [activeQueryData, setActiveQueryData] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<"network" | "hotspots">("network");
-  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [activeQueryData, setActiveQueryData] = useState<QueryAnswer | null>(null);
+  const [selectedTab, setActiveTab] = useState<"historical" | "trends" | null>(null);
+  const [sessions, setSessions] = useState<SessionItem[] | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
+  const [historicalCount, setHistoricalCount] = useState<number | null>(null);
+  const [mapGraph, setMapGraph] = useState<{ key: string; data: NetworkData | null } | null>(null);
   const componentRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
-
-
   useEffect(() => {
-    const token = localStorage.getItem("token");
-    const userStr = localStorage.getItem("user");
-    if (!token || !userStr) {
-      router.push("/login");
-    } else {
-      setUser(JSON.parse(userStr));
+    const token = sessionStorage.getItem("token");
+    const userInfo = sessionStorage.getItem("user");
+    if (!token || !userInfo) {
+      router.replace("/login");
+      return;
     }
+    setUser(JSON.parse(userInfo));
+    const savedLanguage = sessionStorage.getItem("pramana-reply-language");
+    if (savedLanguage === "English" || savedLanguage === "Kannada") setLanguage(savedLanguage);
+    const sessionId = Number(new URLSearchParams(window.location.search).get("session_id"));
+    if (Number.isSafeInteger(sessionId) && sessionId > 0) setActiveSessionId(sessionId);
   }, [router]);
 
-  // Load session_id from URL query string if present
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sId = urlParams.get("session_id");
-      if (sId) {
-        setActiveSessionId(parseInt(sId, 10));
-      }
-    }
-  }, []);
-  // Fetch recent sessions for ChatGPT-style sidebar
-  const fetchSessions = () => {
-    const token = localStorage.getItem("token") || "";
-    apiFetch("/api/sessions", { token })
-      .then(({ ok, data }) => {
-        if (ok && Array.isArray(data)) {
-          setSessions(data);
-        }
-      })
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    fetchSessions();
+  const fetchSessions = useCallback(async () => {
+    const result = await apiFetch<SessionItem[]>("/api/sessions?mine=true", { token: sessionStorage.getItem("token") });
+    if (result.ok) setSessions(result.data);
   }, []);
 
-  // Auto-switch Investigation Board tab based on AI Query Intent
+  useEffect(() => {
+    if (user) void fetchSessions();
+  }, [user, fetchSessions]);
+
   useEffect(() => {
     if (!activeQueryData) return;
-    if (activeQueryData.intent === "hotspot" || activeQueryData.raw_data?.hotspot_filters) {
-      setActiveTab("hotspots");
-    } else if (activeQueryData.intent === "network") {
-      setActiveTab("network");
-    }
-    // Refresh sessions list after a query completes
-    fetchSessions();
-  }, [activeQueryData]);
+    void fetchSessions();
+  }, [activeQueryData, fetchSessions]);
+
+  const showQueryResult = useCallback((result: QueryAnswer | null) => {
+    setActiveQueryData(result);
+    setActiveTab(null);
+  }, []);
+
+  const selectSession = (id: number | null) => {
+    if (id === activeSessionId) return;
+    setActiveQueryData(null);
+    setActiveTab(null);
+    setActiveSessionId(id);
+  };
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+    void apiFetch("/api/logout", { method: "POST", token: sessionStorage.getItem("token") });
+    sessionStorage.removeItem("token");
+    sessionStorage.removeItem("user");
     router.push("/login");
   };
 
   const handlePrint = useReactToPrint({
     contentRef: componentRef,
-    documentTitle: `Investigation_Report_${new Date().toISOString().split('T')[0]}`,
+    documentTitle: `Investigation_Report_${new Date().toISOString().split("T")[0]}`,
   });
 
-  const auditHistoryHref = user?.role === "SCRB Analyst" || user?.role === "DGP" ? "/sessions" : "/my-history";
+  const historicalAccess = user?.role !== "Field Officer";
+  const activeTab = selectedTab ?? "historical";
+  const boardKey = activeTab + ":" + (activeQueryData?.message_id ?? "browse");
+  const updateGraph = useCallback((data: NetworkData | null) => setMapGraph({ key: boardKey, data }), [boardKey]);
+  const needsClarification = activeQueryData?.evidence_status === "unsupported" && !selectedTab;
+  const graph = !needsClarification && mapGraph?.key === boardKey ? mapGraph.data : null;
 
   if (!user) return null;
+  const jurisdiction = user.station || user.district || user.scope_districts?.join(" + ") || "Statewide";
+  const metrics = [
+    { label: "Matching FIR reports", value: needsClarification ? null : historicalCount, Icon: MapPin },
+    { label: "Recent chats", value: sessions?.length, Icon: MessageSquare },
+    { label: "Reporting areas", value: graph?.nodes.filter((node) => node.type === "reporting_area").length, Icon: FileText },
+  ];
 
   return (
-    <div className="h-screen bg-gradient-to-br from-[#080d19] to-[#04070d] text-[#e0e7ef] flex flex-col font-sans overflow-hidden relative">
-      {/* Background soft lighting */}
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] rounded-full bg-[radial-gradient(circle,_rgba(59,130,246,0.05)_0%,_transparent_70%)] blur-[100px]" />
-        <div className="absolute bottom-[-20%] right-[-10%] w-[50%] h-[50%] rounded-full bg-[radial-gradient(circle,_rgba(0,255,136,0.03)_0%,_transparent_70%)] blur-[100px]" />
+    <div className={styles.page}>
+      <div hidden>
+        <PrintableReport ref={componentRef} queryData={activeQueryData} role={user.role} language={language} />
       </div>
 
-      {/* Hidden Printable Component */}
-      <div className="hidden">
-        <PrintableReport ref={componentRef} queryData={activeQueryData} role={user.role} />
-      </div>
-
-      {/* Navbar (Soft & Modern) */}
-      <header className="h-20 flex items-center justify-between px-8 z-10 relative">
-        <Link href="/landing" className="flex items-center space-x-4 hover:opacity-80 transition-opacity">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#1e3a8a] via-[#3b82f6] to-[#06b6d4] flex items-center justify-center shadow-[0_0_20px_rgba(59,130,246,0.4)] border border-[#60a5fa]/30 relative overflow-hidden group">
-              <div className="absolute inset-0 bg-[linear-gradient(45deg,transparent_25%,rgba(255,255,255,0.2)_50%,transparent_75%)] bg-[length:250%_250%] animate-[shimmer_3s_infinite]" />
-              <svg viewBox="0 0 24 24" className="w-6 h-6 text-white relative z-10 drop-shadow-md" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="rgba(255,255,255,0.1)"/>
-                <circle cx="12" cy="11" r="5" />
-                <path d="M7 11h10" />
-                <ellipse cx="12" cy="11" rx="2" ry="5" />
-              </svg>
-            </div>
-          <div>
-            <h1 className="font-bold text-lg tracking-tight text-white">Investigative Co-Pilot</h1>
-            <p className="text-[10px] text-[#4a6580] font-medium tracking-wider uppercase">Karnataka Police FIR Analysis</p>
-          </div>
-        </Link>
-
-        {/* Authenticated User Rank & Actions */}
-        <div className="flex items-center space-x-3 relative z-10">
-          {activeQueryData && (
-            <button
-              onClick={() => handlePrint()}
-              className="flex items-center space-x-2 bg-[#0f1923] hover:bg-[#152233] text-[#8ba3be] hover:text-[#00ff88] px-3 py-2 rounded-xl text-xs transition-all duration-300 border border-[#1e3a50] hover:border-[rgba(0,255,136,0.2)]"
-              title="Export Report to PDF"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Export PDF</span>
+      <header className={styles.header}>
+        <div className={styles.shell}>
+          <Link href="/landing" aria-label="PRAMANA home" className={styles.wordmark}>PRAMANA</Link>
+          <nav className={styles.actions} aria-label="Account and settings">
+            {activeQueryData?.intent === "historical_hotspot" && (
+              <button type="button" className={styles.utility} onClick={() => handlePrint()}>
+                <Printer size={16} aria-hidden="true" /> <span>Export PDF</span>
+              </button>
+            )}
+            <Link href="/my-history" className={styles.utility}>
+              <History size={16} aria-hidden="true" /> <span>My chats</span>
+            </Link>
+            {user.can_view_audit && (
+              <Link href="/audit-history" className={styles.utility}>
+                <Activity size={16} aria-hidden="true" /> <span>Audit history</span>
+              </Link>
+            )}
+            <LanguageSelector currentLanguage={language} onLanguageChange={(nextLanguage) => {
+              setLanguage(nextLanguage);
+              sessionStorage.setItem("pramana-reply-language", nextLanguage);
+            }} />
+            {user.is_demo_guest && (
+              <button type="button" className={styles.utility} onClick={handleLogout}>Switch demo role</button>
+            )}
+            <button type="button" className={styles.utility} onClick={handleLogout} title="Logout Officer">
+              <LogOut size={16} aria-hidden="true" />
             </button>
-          )}
-
-          <Link
-            href={auditHistoryHref}
-            className="flex items-center space-x-1 bg-[#0f1923] hover:bg-[#152233] text-[#8ba3be] hover:text-[#00ff88] px-3 py-2 rounded-xl text-xs transition-all duration-300 border border-[#1e3a50] hover:border-[rgba(0,255,136,0.2)]"
-            title={user.role === "SCRB Analyst" || user.role === "DGP" ? "Supervisory Audit Portal" : "My History & Activity Audit"}
-          >
-            <History className="w-4 h-4 text-[#3b82f6]" />
-            <span>Audit History</span>
-          </Link>
-
-          <LanguageSelector currentLanguage={language} onLanguageChange={setLanguage} />
-
-          <button
-            onClick={handleLogout}
-            className="p-2 bg-[rgba(239,68,68,0.08)] hover:bg-[rgba(239,68,68,0.15)] text-red-400 rounded-xl border border-[rgba(239,68,68,0.15)] hover:border-[rgba(239,68,68,0.3)] transition-all duration-300"
-            title="Logout Officer"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          </nav>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 flex overflow-hidden p-6 gap-4 pt-2 z-10 relative">
-        
-        {/* ChatGPT-style Collapsible Session Sidebar */}
-        <div className={`transition-all duration-300 flex flex-col bg-[#0f1523]/80 backdrop-blur-2xl border border-[#1e293b]/50 shadow-[0_8px_32px_rgba(0,0,0,0.4)] rounded-3xl overflow-hidden ${isSidebarOpen ? "w-[200px]" : "w-[50px]"}`}>
-          <div className="p-3 border-b border-[#1e293b]/50 flex items-center justify-between">
-            {isSidebarOpen && (
-              <span className="text-xs font-semibold text-white tracking-wide truncate">Chats</span>
-            )}
-            <button
-              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              className="p-1 text-[#4a6580] hover:text-white transition-colors rounded-lg hover:bg-[#152233]"
-              title={isSidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            >
-              {isSidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-            </button>
+      <main className={styles.shell}>
+        <section className={styles.overview} aria-labelledby="overview-title">
+          <div>
+            <h1 id="overview-title">Case explorer</h1>
+            <p className={styles.scope}><MapPin size={14} aria-hidden="true" /> {jurisdiction} <span>·</span> {user.role}</p>
           </div>
-
-          <div className="p-2 border-b border-[#1e293b]/30">
-            <button
-              onClick={() => setActiveSessionId(null)}
-              className={`w-full flex items-center space-x-2 text-xs p-2 rounded-xl border transition-all ${
-                activeSessionId === null
-                  ? "bg-[#00ff88]/10 text-[#00ff88] border-[#00ff88]/30 font-semibold"
-                  : "bg-[#0f1923] text-[#8ba3be] border-[#1e3a50] hover:bg-[#152233]"
-              }`}
-              title="New Chat Session"
-            >
-              <Plus className="w-4 h-4 flex-shrink-0" />
-              {isSidebarOpen && <span>New Session</span>}
-            </button>
-          </div>
-
-          {isSidebarOpen && (
-            <div className="flex-1 overflow-y-auto p-2 space-y-1 text-xs">
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  onClick={() => setActiveSessionId(s.id)}
-                  className={`p-2 rounded-xl cursor-pointer transition-all border ${
-                    activeSessionId === s.id
-                      ? "bg-[rgba(0,255,136,0.08)] border-[rgba(0,255,136,0.25)] text-white font-medium"
-                      : "bg-[#0f1923]/40 border-transparent hover:bg-[#0f1923] text-[#8ba3be] hover:text-white"
-                  }`}
-                >
-                  <div className="flex items-center space-x-2 truncate">
-                    <MessageSquare className={`w-3.5 h-3.5 flex-shrink-0 ${activeSessionId === s.id ? "text-[#00ff88]" : "text-[#4a6580]"}`} />
-                    <span className="truncate flex-1">{s.title}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Left Col: Chat Interface Panel (Floating Soft Card) */}
-        <div className="w-[360px] bg-[#0f1523]/80 backdrop-blur-2xl border border-[#1e293b]/50 shadow-[0_8px_32px_rgba(0,0,0,0.4)] flex flex-col rounded-3xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#1e293b]/50 bg-[#161d2d]/50 flex items-center justify-between">
-            <h2 className="font-semibold text-white tracking-wide">Query Interface</h2>
-          </div>
-          
-          <div className="flex-1 overflow-hidden relative">
-            <ChatInterface
-              language={language}
-              onQueryComplete={setActiveQueryData}
-              activeSessionId={activeSessionId}
-              onSessionChange={(id) => setActiveSessionId(id)}
-            />
-          </div>
-        </div>
-
-        {/* Center Col: Investigation Board (Network Graph vs Hotspot Map Tabs) */}
-        <div className="flex-1 flex flex-col relative overflow-hidden bg-[#0a0f18]/40 backdrop-blur-3xl rounded-3xl border border-[#1e293b]/30 shadow-2xl">
-          
-          {/* Tab Selection Toolbar */}
-          <div className="absolute top-4 left-4 right-4 flex items-center justify-between z-20 pointer-events-none">
-            <div className="flex items-center space-x-2 px-4 py-2 bg-[#111827]/80 backdrop-blur-xl border border-[#1e293b]/60 rounded-2xl pointer-events-auto shadow-lg">
-              <Sparkles className="w-4 h-4 text-[#00ff88] animate-pulse" />
-              <h2 className="text-sm font-bold text-white tracking-wide">Investigation Board</h2>
-            </div>
-
-            <div className="flex items-center bg-[#111827]/80 backdrop-blur-xl border border-[#1e293b]/60 rounded-2xl p-1 space-x-1 pointer-events-auto shadow-lg">
-              <button
-                onClick={() => setActiveTab("network")}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-300 cursor-pointer ${
-                  activeTab === "network"
-                    ? "bg-[#00ff88]/20 text-[#00ff88] border border-[#00ff88]/50 shadow-[0_0_15px_rgba(0,255,136,0.3)] font-bold"
-                    : "text-[#8ba3be] hover:text-white hover:bg-[#1f2937]"
-                }`}
-              >
-                <Network className="w-4 h-4" />
-                <span>Criminal Network</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab("hotspots")}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-300 cursor-pointer ${
-                  activeTab === "hotspots"
-                    ? "bg-[#00ff88]/20 text-[#00ff88] border border-[#00ff88]/50 shadow-[0_0_15px_rgba(0,255,136,0.3)] font-bold"
-                    : "text-[#8ba3be] hover:text-white hover:bg-[#1f2937]"
-                }`}
-              >
-                <MapPin className="w-4 h-4" />
-                <span>Crime Hotspots Map</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Dynamic Panel Content */}
-          <div className="flex-1 overflow-hidden relative">
-            {/* Simulated globe background glow */}
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[900px] h-[900px] bg-[radial-gradient(circle_at_center,_rgba(0,255,136,0.05)_0%,_transparent_65%)] rounded-full pointer-events-none" />
-
-            {activeTab === "hotspots" ? (
-              <HotspotMap initialFilters={activeQueryData?.raw_data?.hotspot_filters} />
-            ) : activeQueryData?.intent === "network" ? (
-              <NetworkGraph data={activeQueryData.raw_data} />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center space-y-6 relative z-10">
-                <div className="relative z-10 w-24 h-24 rounded-full bg-[#111827]/80 border border-[#00ff88]/30 flex items-center justify-center shadow-[0_0_30px_rgba(0,255,136,0.2)] backdrop-blur-xl">
-                  <Database className="w-10 h-10 text-[#00ff88] opacity-90 animate-pulse" />
-                </div>
-                <div className="text-center">
-                  <p className="text-lg text-white font-semibold drop-shadow-md mb-2">
-                    {activeQueryData?.intent === "factual"
-                      ? "Factual query results shown in chat context."
-                      : "No Geospatial Data Loaded"}
-                  </p>
-                  <p className="text-sm text-[#8ba3be] max-w-sm mx-auto">
-                    Awaiting natural language input to generate connections or map crime clusters.
-                  </p>
+          <dl className={styles.metrics}>
+            {metrics.map(({ label, value, Icon }) => (
+              <div key={label} className={styles.metric}>
+                <span className={styles.icon}><Icon size={17} aria-hidden="true" /></span>
+                <div>
+                  <dt>{label}</dt>
+                  <dd>{value?.toLocaleString("en-IN") ?? "—"}</dd>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
+            ))}
+          </dl>
+        </section>
 
-        {/* Right Col: Audit Trail Panel */}
-        <div className="w-[320px] bg-[#0f1523]/80 backdrop-blur-2xl border border-[#1e293b]/50 shadow-[0_8px_32px_rgba(0,0,0,0.4)] flex flex-col rounded-3xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#1e293b]/50 bg-[#161d2d]/50 flex items-center">
-            <h2 className="font-semibold text-white tracking-wide">Live Audit Trail</h2>
-          </div>
+        <div className={styles.grid}>
+          <section className={`${styles.card} ${styles.chat}`} aria-labelledby="query-title">
+            <div className={styles.cardHeader}>
+              <h2 id="query-title"><MessageSquare size={16} aria-hidden="true" /> Case search</h2>
+              <span className={styles.sourceLabel}>Historical FIR dataset</span>
+            </div>
+            <div className={styles.chatBody}>
+              <ChatInterface
+                language={language}
+                onQueryComplete={showQueryResult}
+                activeSessionId={activeSessionId}
+                onSessionChange={setActiveSessionId}
+              />
+            </div>
+          </section>
 
-          <div className="flex-1 overflow-y-auto p-5 relative">
-            <AuditTrail auditTrail={activeQueryData?.audit_trail || []} />
+          <section className={`${styles.card} ${styles.board} ${activeTab === "trends" ? "" : styles.pairedBoard}`}
+                   aria-labelledby="board-title">
+            <div className={styles.cardHeader}>
+              <h2 id="board-title"><MapPin size={17} aria-hidden="true" /> Investigation board</h2>
+              <div className={styles.tabs} aria-label="Investigation view" role="group">
+                {historicalAccess && (
+                  <button type="button" aria-pressed={activeTab === "historical"} onClick={() => setActiveTab("historical")}>
+                    <MapPin size={14} aria-hidden="true" /> FIR map
+                  </button>
+                )}
+                {historicalAccess && (
+                  <button type="button" aria-pressed={activeTab === "trends"} onClick={() => setActiveTab("trends")}>
+                    <BarChart3 size={14} aria-hidden="true" /> Trends
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className={styles.boardBody}>
+              {activeTab === "trends" ? <HistoricalFirTrends /> : (
+                <div className={styles.visuals}>
+                  <section className={styles.visual} aria-labelledby="hotspot-map-title">
+                    <h3 id="hotspot-map-title"><MapPin size={14} aria-hidden="true" /> Hotspot map</h3>
+                    <div className={styles.mapVisual}>
+                      {!historicalAccess ? (
+                        <p className={styles.visualEmpty}>This dataset is grouped by reporting area. Station-only accounts cannot view area totals.</p>
+                      ) : needsClarification ? <p className={styles.visualEmpty}>Run a supported search to show matching hotspots.</p> : (
+                        <HistoricalFirMap key={boardKey} initialFilters={activeQueryData?.raw_data.historical_filters}
+                                          onCountChange={setHistoricalCount} onGraphChange={updateGraph} />
+                      )}
+                    </div>
+                  </section>
+                  <section className={styles.visual} aria-labelledby="network-graph-title">
+                    <h3 id="network-graph-title"><Network size={14} aria-hidden="true" /> Network graph</h3>
+                    <div className={styles.graphVisual}>
+                      <NetworkGraph key={boardKey + (graph ? ":loaded" : ":empty")} data={graph}
+                                    historical={activeTab === "historical"} />
+                    </div>
+                  </section>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <div className={styles.side}>
+            <section className={styles.card} aria-labelledby="sessions-title">
+              <div className={styles.cardHeader}>
+                <h2 id="sessions-title"><History size={16} aria-hidden="true" /> Recent chats</h2>
+                <button className={styles.add} type="button" onClick={() => selectSession(null)} title="New Chat Session">
+                  <Plus size={17} aria-hidden="true" /><span className="sr-only">New chat session</span>
+                </button>
+              </div>
+              <div className={styles.sessions}>
+                {!sessions?.length && <p className={styles.empty}>{sessions ? "No saved chats yet." : "Loading recent chats…"}</p>}
+                {sessions?.map((session) => (
+                  <button type="button" key={session.id} onClick={() => selectSession(session.id)}
+                          aria-pressed={session.id === activeSessionId} className={styles.session}>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>{session.title}</span>
+                    <span className={styles.sessionCount} aria-hidden="true">{session.message_count}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section className={styles.card} aria-labelledby="audit-title">
+              <div className={styles.cardHeader}>
+                <h2 id="audit-title"><Activity size={16} aria-hidden="true" /> Evidence checks</h2>
+              </div>
+              <div className={styles.auditBody}>
+                <AuditTrail auditTrail={activeQueryData?.audit_trail || []} />
+              </div>
+            </section>
           </div>
         </div>
       </main>

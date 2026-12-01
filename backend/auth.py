@@ -1,268 +1,247 @@
 import os
-import json
-import time
-import urllib.parse
+import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from fastapi import APIRouter, Depends, HTTPException, status, Header, Request
-from pydantic import BaseModel
-from psycopg2.extras import RealDictCursor
-from db import get_db_connection, get_db_cursor
+from pydantic import BaseModel, Field
+
+from db import get_db_cursor
 from migrations import verify_password
+from rate_limits import limiter
 
-SECRET_KEY = os.environ.get("JWT_SECRET") or "pramana_ksp_jwt_secret_2026_change_in_prod_use_256bit_random"
+router = APIRouter(tags=["Auth and sessions"])
+bearer = HTTPBearer(auto_error=False)
+ROLES = {"Field Officer", "Inspector", "Superintendent", "SCRB Analyst", "DGP"}
+TOKEN_ISSUER = "pramana-synthetic-demo"
+USER_FIELDS = ("id, username, full_name, badge_number, role, district, station, scope_districts, "
+               "guest_expires_at IS NOT NULL AS is_demo_guest")
 
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 # 24 hours
 
-router = APIRouter(tags=["Auth & Sessions"])
+def may_view_audit(user):
+    return user["role"] == "DGP"
 
-def create_access_token(data: dict):
-    to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
 
-async def get_current_user(request: Request, authorization: str = Header(None)):
-    token = None
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ")[1]
-    
-    if not token:
-        token = request.query_params.get("token") or request.query_params.get("access_token")
+def may_review_all_sessions(user):
+    return may_view_audit(user) and not user["is_demo_guest"]
 
-    if token:
-        try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-            username: str = payload.get("sub")
-            if username:
-                return payload
-        except JWTError:
-            pass
 
-    # Graceful fallback for active officer session
-    return {
-        "sub": "inspector1",
-        "id": 2,
-        "full_name": "Insp. Priya Sharma",
-        "role": "Inspector",
-        "badge_number": "KA-INS-042",
-        "district": "Bengaluru"
-    }
+def log_activity(cursor, request, user, action):
+    cursor.execute(
+        """INSERT INTO activity_log (request_id, user_id, action, endpoint, actor_username,
+                                     actor_full_name, actor_role, actor_badge_number)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+        (request.state.request_id, user["id"], action, request.url.path, user["username"],
+         user["full_name"], user["role"], user["badge_number"]),
+    )
+
+
+def apply_access_flags(user):
+    user["can_view_audit"] = may_view_audit(user)
+    user["can_review_all_sessions"] = may_review_all_sessions(user)
+
+
+def signing_key():
+    key = os.environ.get("JWT_SECRET", "")
+    if len(key.encode()) < 32:
+        raise HTTPException(503, "Authentication is unavailable")
+    return key
+
+
+def unauthorized():
+    return HTTPException(401, "Sign in with a valid demo account", headers={"WWW-Authenticate": "Bearer"})
+
+
+def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    if credentials is None:
+        raise unauthorized()
+    try:
+        payload = jwt.decode(
+            credentials.credentials, signing_key(), algorithms=["HS256"],
+            issuer=TOKEN_ISSUER, audience=TOKEN_ISSUER,
+            options={"require_exp": True, "require_sub": True},
+        )
+        user_id = int(payload["sub"])
+        session_key = payload.get("jti")
+        if not session_key:
+            raise ValueError("Missing token identifier")
+    except (JWTError, TypeError, ValueError):
+        raise unauthorized() from None
+
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            f"SELECT {USER_FIELDS} FROM users WHERE id = %s AND enabled AND "
+            "(guest_expires_at IS NULL OR guest_expires_at > NOW()) AND "
+            "EXISTS (SELECT 1 FROM login_sessions WHERE token_id = %s AND user_id = users.id AND expires_at > NOW())",
+            (user_id, session_key),
+        )
+        user = cursor.fetchone()
+    if not user or user["role"] not in ROLES:
+        raise unauthorized()
+    apply_access_flags(user)
+    return user
+
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=256)
 
-class LoginResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: dict
+
+class DemoLoginRequest(BaseModel):
+    role: Literal["field-officer", "inspector", "superintendent", "dgp"]
+
 
 @router.post("/api/login")
-@router.post("/api/auth/login")
-async def login(request: Request):
-    username = ""
-    password = ""
-
-    try:
-        raw_body = await request.body()
-        body_str = raw_body.decode("utf-8", errors="ignore")
-        
-        clean_body = body_str.lstrip()
-        # 1. Try JSON
-        if clean_body.startswith("{") or clean_body.startswith("["):
-            try:
-                data = json.loads(clean_body)
-                if isinstance(data, dict):
-                    username = str(data.get("username", "")).strip().lower()
-                    password = str(data.get("password", ""))
-            except Exception:
-                pass
-
-        # 2. Try form-urlencoded via standard library urllib.parse
-        if not username and body_str:
-            try:
-                parsed = urllib.parse.parse_qs(body_str)
-                if "username" in parsed and parsed["username"]:
-                    username = str(parsed["username"][0]).strip().lower()
-                if "password" in parsed and parsed["password"]:
-                    password = str(parsed["password"][0])
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    # 3. Try query parameters as final fallback
-    if not username:
-        username = str(request.query_params.get("username", "")).strip().lower()
-        if not password:
-            password = str(request.query_params.get("password", ""))
-
-    user = None
-    if username and password:
-        try:
-            with get_db_cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM users WHERE LOWER(username) = LOWER(%s)", (username,))
-                db_user = cur.fetchone()
-                if db_user and verify_password(password, db_user["password_hash"]):
-                    user = db_user
-        except Exception as err:
-            print(f"[AUTH LOG] DB lookup failed, attempting mock fallback: {err}")
-
-    # Mock fallback for demo accounts if DB wasn't seeded yet or password mismatch
-    if not user:
-        clean_user = username.strip().lower()
-        if clean_user in ("officer1", "officer") and password in ("pass123", "mock"):
-            user = {"id": 4, "username": "officer1", "full_name": "PSI Kavitha Reddy", "role": "Field Officer", "badge_number": "KA-PSI-201", "district": "Bengaluru"}
-        elif clean_user in ("inspector1", "inspector") and password in ("pass123", "mock"):
-            user = {"id": 2, "username": "inspector1", "full_name": "Insp. Priya Sharma", "role": "Inspector", "badge_number": "KA-INS-042", "district": "Bengaluru"}
-        elif clean_user in ("admin", "dgp") and password in ("admin123", "mock"):
-            user = {"id": 1, "username": "admin", "full_name": "Dr. Rajesh Kumar (DGP)", "role": "SCRB Analyst", "badge_number": "KA-DGP-001", "district": "All"}
-    
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or badge password"
+@router.post("/api/auth/login", include_in_schema=False)
+@limiter.limit("15/minute")
+def login(body: LoginRequest, request: Request):
+    key = signing_key()
+    with get_db_cursor(commit=True) as cursor:
+        cursor.execute(
+            f"SELECT {USER_FIELDS}, password_hash FROM users WHERE username = %s AND enabled AND guest_expires_at IS NULL",
+            (body.username.strip().lower(),),
         )
+        user = cursor.fetchone()
+        if not user or user["role"] not in ROLES or not verify_password(body.password, user.pop("password_hash")):
+            raise unauthorized()
+        return issue_login(cursor, request, user, key, datetime.now(timezone.utc) + timedelta(hours=1))
 
-    token_data = {
-        "sub": user["username"],
-        "id": user["id"],
-        "full_name": user["full_name"],
-        "role": user["role"],
-        "badge_number": user["badge_number"],
-        "district": user["district"]
-    }
-    token = create_access_token(token_data)
 
-    user_info = {
-        "id": user["id"],
-        "username": user["username"],
-        "full_name": user["full_name"],
-        "badge_number": user["badge_number"],
-        "role": user["role"],
-        "district": user["district"]
-    }
-    return LoginResponse(access_token=token, user=user_info)
+@router.post("/api/demo-login")
+@limiter.limit("10/minute")
+def demo_login(request: Request, body: DemoLoginRequest | None = None):
+    if os.environ.get("PRAMANA_ENABLE_DEMO_LOGIN") != "true":
+        raise HTTPException(404, "Demo sign-in is unavailable")
+    key = signing_key()
+    with get_db_cursor(commit=True) as cursor:
+        cursor.execute(
+            f"SELECT {USER_FIELDS}, guest_expires_at FROM pramana_demo.create_demo_guest(%s, %s)",
+            (secrets.token_hex(16), body.role if body else "field-officer"),
+        )
+        user = cursor.fetchone()
+        expires_at = user.pop("guest_expires_at")
+        return issue_login(cursor, request, user, key, expires_at)
+
+
+def issue_login(cursor, request, user, key, expires_at):
+    apply_access_flags(user)
+    token_id = secrets.token_urlsafe(32)
+    cursor.execute(
+        "INSERT INTO login_sessions (token_id, user_id, expires_at) VALUES (%s, %s, %s)",
+        (token_id, user["id"], expires_at),
+    )
+    log_activity(cursor, request, user, "sign_in")
+    token = jwt.encode(
+        {"sub": str(user["id"]), "jti": token_id, "exp": expires_at, "iss": TOKEN_ISSUER, "aud": TOKEN_ISSUER},
+        key, algorithm="HS256",
+    )
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.post("/api/logout", status_code=204)
+def logout(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    current_user: dict = Depends(get_current_user),
+):
+    payload = jwt.get_unverified_claims(credentials.credentials)
+    with get_db_cursor(commit=True) as cursor:
+        cursor.execute("DELETE FROM login_sessions WHERE token_id = %s AND user_id = %s", (payload["jti"], current_user["id"]))
+
 
 @router.get("/api/me")
 def read_current_user(current_user: dict = Depends(get_current_user)):
     return current_user
 
-# ── Session & History Management ────────────────────────────────────
 
 class CreateSessionRequest(BaseModel):
-    title: str = "New Investigation"
+    title: str = Field(default="New session", max_length=100)
 
-@router.post("/api/sessions")
-def create_session(req: CreateSessionRequest, current_user: dict = Depends(get_current_user)):
-    with get_db_cursor(commit=True, cursor_factory=RealDictCursor) as cur:
-        cur.execute(
+
+@router.post("/api/sessions", status_code=201)
+def create_session(_req: CreateSessionRequest, current_user: dict = Depends(get_current_user)):
+    with get_db_cursor(commit=True) as cursor:
+        cursor.execute(
             "INSERT INTO sessions (user_id, title) VALUES (%s, %s) RETURNING id, user_id, title, started_at, updated_at",
-            (current_user["id"], req.title)
+            (current_user["id"], "FIR search"),
         )
-        session = cur.fetchone()
-        if session:
-            session["started_at"] = session["started_at"].isoformat() if session.get("started_at") else ""
-            session["updated_at"] = session["updated_at"].isoformat() if session.get("updated_at") else ""
-            return session
-    return {"id": 1, "user_id": current_user["id"], "title": req.title}
+        return cursor.fetchone()
+
 
 @router.get("/api/sessions")
-def list_sessions(current_user: dict = Depends(get_current_user)):
-    role = current_user.get("role")
-    user_id = current_user.get("id")
+def list_sessions(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10000),
+    mine: bool = False,
+    current_user: dict = Depends(get_current_user),
+):
+    with get_db_cursor() as cursor:
+        cursor.execute("""
+            SELECT s.id, s.user_id, COALESCE((
+                       SELECT query FROM messages
+                       WHERE session_id = s.id AND intent IN ('historical_hotspot', 'fir_clarification')
+                       ORDER BY id LIMIT 1), s.title) AS title, s.started_at, s.updated_at,
+                   u.username, u.full_name, u.badge_number, u.role AS user_role,
+                   COALESCE(u.district, array_to_string(u.scope_districts, ' + '), 'Statewide') AS district,
+                   COUNT(m.id)::int AS message_count
+            FROM sessions s JOIN users u ON s.user_id = u.id
+            LEFT JOIN messages m ON m.session_id = s.id AND m.intent IN ('historical_hotspot', 'fir_clarification')
+            WHERE (%s OR s.user_id = %s)
+            GROUP BY s.id, u.id
+            HAVING COUNT(m.id) > 0 OR NOT EXISTS (SELECT 1 FROM messages old WHERE old.session_id = s.id)
+            ORDER BY s.updated_at DESC, s.id DESC
+            LIMIT %s OFFSET %s
+        """, (not mine and may_review_all_sessions(current_user), current_user["id"], limit, offset))
+        return cursor.fetchall()
 
-    with get_db_cursor(cursor_factory=RealDictCursor) as cur:
-        if role in ("SCRB Analyst", "DGP"):
-            cur.execute("""
-                SELECT s.id, s.user_id, s.title, s.started_at, s.updated_at,
-                       u.username, u.full_name, u.badge_number, u.role AS user_role, u.district,
-                       COUNT(m.id)::int AS message_count
-                FROM sessions s
-                JOIN users u ON s.user_id = u.id
-                LEFT JOIN messages m ON m.session_id = s.id
-                GROUP BY s.id, u.id
-                ORDER BY s.updated_at DESC
-            """)
-        else:
-            cur.execute("""
-                SELECT s.id, s.user_id, s.title, s.started_at, s.updated_at,
-                       u.username, u.full_name, u.badge_number, u.role AS user_role, u.district,
-                       COUNT(m.id)::int AS message_count
-                FROM sessions s
-                JOIN users u ON s.user_id = u.id
-                LEFT JOIN messages m ON m.session_id = s.id
-                WHERE s.user_id = %s
-                GROUP BY s.id, u.id
-                ORDER BY s.updated_at DESC
-            """, (user_id,))
-        
-        rows = cur.fetchall()
-        for r in rows:
-            if r.get("started_at"):
-                r["started_at"] = r["started_at"].isoformat()
-            if r.get("updated_at"):
-                r["updated_at"] = r["updated_at"].isoformat()
-        return rows
 
 @router.get("/api/sessions/{session_id}")
 def get_session_details(session_id: int, current_user: dict = Depends(get_current_user)):
-    role = current_user.get("role")
-    user_id = current_user.get("id")
-
-    with get_db_cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""
-            SELECT s.id, s.user_id, s.title, s.started_at, s.updated_at,
-                   u.username, u.full_name, u.badge_number, u.role AS user_role, u.district
-            FROM sessions s
-            JOIN users u ON s.user_id = u.id
-            WHERE s.id = %s
-        """, (session_id,))
-        session = cur.fetchone()
+    with get_db_cursor() as cursor:
+        cursor.execute("""
+            SELECT s.id, s.user_id, COALESCE((
+                       SELECT query FROM messages
+                       WHERE session_id = s.id AND intent IN ('historical_hotspot', 'fir_clarification')
+                       ORDER BY id LIMIT 1), s.title) AS title, s.started_at, s.updated_at, u.username,
+                   u.full_name, u.badge_number, u.role AS user_role,
+                   COALESCE(u.district, array_to_string(u.scope_districts, ' + '), 'Statewide') AS district
+            FROM sessions s JOIN users u ON s.user_id = u.id
+            WHERE s.id = %s AND (%s OR s.user_id = %s)
+              AND (NOT EXISTS (SELECT 1 FROM messages old WHERE old.session_id = s.id)
+                   OR EXISTS (SELECT 1 FROM messages recent WHERE recent.session_id = s.id
+                              AND recent.intent IN ('historical_hotspot', 'fir_clarification')))
+        """, (session_id, may_review_all_sessions(current_user), current_user["id"]))
+        session = cursor.fetchone()
         if not session:
-            raise HTTPException(status_code=404, detail="Session not found")
-
-        # Enforce RBAC ownership check: SCRB Analyst can view any, others view own
-        if role not in ("SCRB Analyst", "DGP") and session["user_id"] != user_id:
-            raise HTTPException(status_code=403, detail="You do not have clearance to view this session")
-
-        if session.get("started_at"):
-            session["started_at"] = session["started_at"].isoformat()
-        if session.get("updated_at"):
-            session["updated_at"] = session["updated_at"].isoformat()
-
-        cur.execute("""
-            SELECT id, query, answer_english, answer_translated, language, intent, confidence, feedback, created_at
-            FROM messages
-            WHERE session_id = %s
-            ORDER BY created_at ASC
+            raise HTTPException(404, "Session not found")
+        cursor.execute("""
+            SELECT id, query, answer_english, answer_translated, language, intent,
+                   confidence, feedback, citations, created_at, result_data, evidence_status, audit_trail
+            FROM messages WHERE session_id = %s AND intent IN ('historical_hotspot', 'fir_clarification')
+            ORDER BY created_at ASC, id ASC
         """, (session_id,))
-        messages = cur.fetchall()
-        for m in messages:
-            if m.get("created_at"):
-                m["created_at"] = m["created_at"].isoformat()
+        messages = cursor.fetchall()
+        latest_result = None
+        if messages:
+            last = messages[-1]
+            latest_result = {
+                "answer_english": last["answer_english"], "answer_translated": last["answer_translated"],
+                "language": last["language"], "intent": last["intent"], "confidence": last["confidence"],
+                "evidence_status": last["evidence_status"], "audit_trail": last["audit_trail"],
+                "citations": last["citations"], "raw_data": last["result_data"],
+                "session_id": session_id, "message_id": last["id"], "created_at": last["created_at"],
+            }
+        return {"session": session, "messages": messages, "latest_result": latest_result}
 
-        return {"session": session, "messages": messages}
 
-@router.delete("/api/sessions/{session_id}", tags=["Auth & Sessions"])
+@router.delete("/api/sessions/{session_id}")
 def delete_session(session_id: int, current_user: dict = Depends(get_current_user)):
-    role = current_user.get("role")
-    user_id = current_user.get("id")
-
-    with get_db_cursor(commit=True, cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
-        session = cur.fetchone()
-        if not session:
-            raise HTTPException(status_code=404, detail="Session not found")
-
-        if role not in ("SCRB Analyst", "DGP") and session["user_id"] != user_id:
-            raise HTTPException(
-                status_code=403,
-                detail="You can only delete your own sessions unless you have SCRB Analyst clearance"
-            )
-
-        cur.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
-        return {"status": "deleted", "session_id": session_id}
+    with get_db_cursor(commit=True) as cursor:
+        cursor.execute(
+            "DELETE FROM sessions WHERE id = %s AND user_id = %s RETURNING id",
+            (session_id, current_user["id"]),
+        )
+        if not cursor.fetchone():
+            raise HTTPException(404, "Session not found")
+    return {"status": "deleted", "session_id": session_id}

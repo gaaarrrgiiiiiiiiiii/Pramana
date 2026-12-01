@@ -3,16 +3,18 @@
  *
  * Next.js with output: "export" generates a static `out/` folder.
  * Slate doesn't support `next start` in static export mode, so this
- * lightweight Express server serves the pre-built static assets.
+ * lightweight HTTP server serves the pre-built static assets.
  *
  * Port is provided by Slate via $ZC_SLATE_PORT env variable.
  */
-const http = require("http");
-const path = require("path");
-const fs = require("fs");
+import http from "node:http";
+import path from "node:path";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const PORT = process.env.ZC_SLATE_PORT || process.env.PORT || 3000;
-const OUT_DIR = path.join(__dirname, "out");
+const PORT = Number(process.env.ZC_SLATE_PORT || process.env.PORT || 3000);
+const OUT_DIR = fileURLToPath(new URL("./out", import.meta.url));
+const HOST = process.env.ZC_SLATE_PORT ? "0.0.0.0" : "127.0.0.1";
 
 const MIME_TYPES = {
   ".html": "text/html",
@@ -45,12 +47,23 @@ function serveFile(res, filePath) {
 }
 
 const server = http.createServer((req, res) => {
-  // Strip query strings
-  let urlPath = req.url.split("?")[0];
-
-  // Security: prevent directory traversal
-  const safePath = path.normalize(urlPath).replace(/^(\.\.[\/\\])+/, "");
-  let filePath = path.join(OUT_DIR, safePath);
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, { Allow: "GET, HEAD" });
+    return res.end();
+  }
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  } catch {
+    res.writeHead(400);
+    return res.end();
+  }
+  const filePath = path.resolve(OUT_DIR, "." + pathname);
+  const relativePath = path.relative(OUT_DIR, filePath);
+  if (relativePath.split(path.sep)[0] === ".." || path.isAbsolute(relativePath) || /[:\\\0]/.test(pathname)) {
+    res.writeHead(404);
+    return res.end();
+  }
 
   // Check if file exists
   if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
@@ -58,7 +71,7 @@ const server = http.createServer((req, res) => {
   }
 
   // Try with .html extension (Next.js static export generates /page.html)
-  if (fs.existsSync(filePath + ".html")) {
+  if (relativePath && fs.existsSync(filePath + ".html")) {
     return serveFile(res, filePath + ".html");
   }
 
@@ -68,17 +81,11 @@ const server = http.createServer((req, res) => {
     return serveFile(res, indexPath);
   }
 
-  // SPA fallback: serve root index.html for client-side routing
-  const rootIndex = path.join(OUT_DIR, "index.html");
-  if (fs.existsSync(rootIndex)) {
-    return serveFile(res, rootIndex);
-  }
-
   res.writeHead(404, { "Content-Type": "text/plain" });
   res.end("Not found");
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(PORT, HOST, () => {
   console.log(`Pramana UI static server running on port ${PORT}`);
   console.log(`Serving from: ${OUT_DIR}`);
 });

@@ -1,86 +1,15 @@
-# Pramana — Data Retention & Privacy Policy
+# Pramana demo data policy
 
-**System:** Pramana Karnataka Police Investigative Co-Pilot  
-**Version:** 3.0.0  
-**Effective Date:** July 2026  
-**Classification:** Internal — Law Enforcement Use Only
+Pramana is a portfolio demonstration built on historical FIR aggregates. Deploy it using a separate database and dedicated demo accounts. Map points represent approximate aggregate grid centers.
 
----
+The optional historical FIR view stores annual counts and grouped hotspot counts at coarse grid centers. A cluster requires at least ten reports in the same area, grid cell, and year for the selected group or across all groups. The import reads the CSV on a controlled host and keeps it out of the deployment and Git. The historical database excludes individual FIRs, identifiers, and record-level locations. District permissions apply to all historical counts and map markers.
 
-## 1. Data Collected
+The API authenticates each protected request. An inspector reads their assigned district, a superintendent reads the configured set of districts, and an analyst or DGP reads FIR aggregates statewide. Station-only accounts cannot read area aggregates. Activity history is restricted to DGP accounts. A one-click DGP guest can read only their own activity. An assigned DGP account can read activity and review sessions across the demo. Every role can open their own saved sessions. Only the session owner may write to or delete a session and submit feedback for its messages.
 
-Pramana records the following per user session:
+The application stores demo account information, password hashes, login session identifiers, normalized search filters, answers, citations, feedback and selected activity events. It omits raw prompts and audio from the database and application audit records. API logs record error types without raw database errors. Session storage holds a short-lived token until logout or tab closure. Logout revokes the token in the database when the API is available.
 
-| Data Category | Where Stored | Purpose |
-|--------------|-------------|---------|
-| Query text (natural language) | `messages.query` | Session replay, audit |
-| AI-generated answer | `messages.answer_english` | Session replay |
-| Intent classification | `messages.intent` | System analytics |
-| Confidence score | `messages.confidence` | Quality monitoring |
-| Answer feedback (👍/👎) | `messages.feedback` | Continuous improvement |
-| Session metadata | `sessions` table | Session grouping |
-| Every API action | `activity_log` table | Security audit trail |
-| IP address | `activity_log.ip_address` | Security, abuse prevention |
+Voice transcription is disabled by default. When enabled, explicit recording sends demo audio to Gemini for transcription, then presents the transcript for review. Use synthetic speech only. Review the provider's data-handling settings before enabling it. The application does not send text searches, catalog rows or stored histories to Gemini.
 
----
+One-click demo accounts expire after one hour. The maintenance command removes the accounts and their chats one day after expiry. The audit log keeps a snapshot of the actor and role for the configured activity retention period.
 
-## 2. Data Retention Schedule
-
-| Table | Retention Period | Auto-Delete |
-|-------|-----------------|-------------|
-| `messages` | 365 days | ✅ Enforced via cron |
-| `sessions` | 365 days | ✅ Cascades with messages |
-| `activity_log` | 90 days | ✅ Enforced via cron |
-| `fir_raw` (source data) | Permanent | ❌ Source of record |
-
-> Officers may request early deletion of their own sessions via the "Delete Session" button in the Audit History portal. Deletion is permanent and non-reversible.
-
----
-
-## 3. Access Controls
-
-- **Field Officers** — read/write access to their own sessions only
-- **Inspectors** — read access to sessions of Field Officers in their district
-- **SCRB Analysts / DGP** — read access to all sessions statewide
-- **System logs (activity_log)** — SCRB Analyst access only via `/api/activity-log`
-
-No user at any level can modify another user's session content. Deletion of another user's session requires SCRB Analyst role + explicit confirmation.
-
----
-
-## 4. What Is NOT Stored
-
-- No biometric data
-- No original FIR document images or attachments
-- No personal identifying information of accused/victims beyond what is already in the FIR dataset
-- No user passwords in plaintext (bcrypt hashed)
-
----
-
-## 5. Data Deletion Requests
-
-An individual officer may delete their own sessions:
-- **Via UI:** Audit History → Select session → Delete (trashes the session + all messages in that session)
-- **Via API:** `DELETE /api/sessions/{session_id}` (authenticated, own sessions only)
-
-SCRB Analysts may delete any session for compliance purposes.
-
----
-
-## 6. Incident Response
-
-If a data access incident is detected:
-1. Disable the affected user account immediately (`/api/admin/disable-user`)
-2. Query `activity_log` for all actions by that user in the last 90 days
-3. Notify the district DGP within 24 hours
-
----
-
-## 7. Compliance Notes
-
-This system processes government law enforcement data. All data handling must comply with:
-- IT Act 2000 (India)
-- Karnataka Police Act 1963
-- Any applicable state-level data governance directives
-
-This policy is reviewed annually or upon any major system change.
+Run the maintenance command from a scheduled job to purge expired guest accounts and login sessions, activity older than 90 days, and messages and inactive sessions older than 365 days. The repository supplies the command. Its schedule is configured in the deployment environment.

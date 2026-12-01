@@ -2,14 +2,16 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import cytoscape from "cytoscape";
-import { Sparkles, Shield, AlertTriangle, ArrowRight, X } from "lucide-react";
+import { Network, ArrowRight, X } from "lucide-react";
+import type { NetworkData } from "@/lib/apiFetch";
 
 // Premium color palette for node types
 const NODE_COLORS: Record<string, string> = {
-  investigator: "#3b82f6",  // Blue   — officers/IOs
-  station:      "#10b981",  // Emerald — police stations
-  case:         "#8b5cf6",  // Purple — FIR cases
-  crime_group:  "#ef4444",  // Red    — crime categories
+  investigator: "#aecab7",
+  station: "#54a974",
+  case: "#25c879",
+  crime_group: "#90d6a8",
+  reporting_area: "#54a974",
 };
 
 const NODE_SHAPES: Record<string, string> = {
@@ -26,7 +28,7 @@ const NODE_SIZES: Record<string, number> = {
   crime_group:  48,
 };
 
-export default function NetworkGraph({ data }: { data: any }) {
+export default function NetworkGraph({ data, historical = false }: { data: NetworkData | null; historical?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef        = useRef<cytoscape.Core | null>(null);
   const [selectedPathNodes, setSelectedPathNodes] = useState<string[] | null>(null);
@@ -72,7 +74,7 @@ export default function NetworkGraph({ data }: { data: any }) {
           selector: "node",
           style: {
             "background-color": (ele: any) =>
-              NODE_COLORS[(ele.data("type") as string)] ?? "#00ff88",
+              NODE_COLORS[(ele.data("type") as string)] ?? "#28d782",
             "background-opacity": 1,
             width:  (ele: any) => NODE_SIZES[(ele.data("type") as string)] ?? 36,
             height: (ele: any) => NODE_SIZES[(ele.data("type") as string)] ?? 36,
@@ -80,7 +82,7 @@ export default function NetworkGraph({ data }: { data: any }) {
               (NODE_SHAPES[(ele.data("type") as string)] ?? "ellipse") as any,
             label:                "data(label)",
             color:                "#ffffff",
-            "text-outline-color": "#050a0e",
+            "text-outline-color": "#080e0b",
             "text-outline-width": 3,
             "font-size":          11,
             "font-weight":        "bold",
@@ -94,7 +96,7 @@ export default function NetworkGraph({ data }: { data: any }) {
             "border-opacity":     0.8,
             "overlay-padding":    "12px",
             "overlay-opacity":    0.2,
-            "overlay-color": (ele: any) => NODE_COLORS[(ele.data("type") as string)] ?? "#00ff88",
+            "overlay-color": (ele: any) => NODE_COLORS[(ele.data("type") as string)] ?? "#28d782",
             "transition-property": "opacity, border-color, border-width",
             "transition-duration": 0.3,
           } as any,
@@ -104,13 +106,13 @@ export default function NetworkGraph({ data }: { data: any }) {
           style: {
             "curve-style":             "bezier",
             width:                     2.5,
-            "line-color":              "#1e3a50",
+            "line-color":              "#314337",
             "line-opacity":            0.7,
             label:                     "data(label)",
             "font-size":               8,
-            color:                     "#8ba3be",
+            color:                     "#afc3b4",
             "text-background-opacity": 1,
-            "text-background-color":   "#050a0e",
+            "text-background-color":   "#080e0b",
             "text-background-padding": "3px",
             "transition-property": "line-color, width, opacity",
             "transition-duration": 0.3,
@@ -128,7 +130,7 @@ export default function NetworkGraph({ data }: { data: any }) {
         {
           selector: "edge:selected",
           style: {
-            "line-color": "#3b82f6",
+            "line-color": "#74ca96",
             width: 4,
             "line-opacity": 1,
           } as any,
@@ -137,14 +139,14 @@ export default function NetworkGraph({ data }: { data: any }) {
         {
           selector: ".path-highlight",
           style: {
-            "line-color": "#00ff88",
-            "target-arrow-color": "#00ff88",
+            "line-color": "#28d782",
+            "target-arrow-color": "#28d782",
             width: 5,
             "line-opacity": 1,
-            "border-color": "#00ff88",
+            "border-color": "#28d782",
             "border-width": 5,
             "border-opacity": 1,
-            "overlay-color": "#00ff88",
+            "overlay-color": "#28d782",
             "overlay-opacity": 0.4,
             opacity: 1,
             "z-index": 999
@@ -153,9 +155,9 @@ export default function NetworkGraph({ data }: { data: any }) {
         {
           selector: "node.selected-leaf",
           style: {
-            "border-color": "#00f0ff",
+            "border-color": "#a4efba",
             "border-width": 6,
-            "overlay-color": "#00f0ff",
+            "overlay-color": "#a4efba",
             "overlay-opacity": 0.6,
             opacity: 1,
             "z-index": 1000
@@ -164,9 +166,9 @@ export default function NetworkGraph({ data }: { data: any }) {
         {
           selector: "node.main-entity-target",
           style: {
-            "border-color": "#00ff88",
+            "border-color": "#28d782",
             "border-width": 6,
-            "overlay-color": "#00ff88",
+            "overlay-color": "#28d782",
             "overlay-opacity": 0.6,
             opacity: 1,
             "z-index": 1000
@@ -275,8 +277,14 @@ export default function NetworkGraph({ data }: { data: any }) {
     });
 
     cyRef.current = cy;
+    const observer = new ResizeObserver(() => {
+      cy.resize();
+      cy.fit(undefined, 30);
+    });
+    observer.observe(containerRef.current);
 
     return () => {
+      observer.disconnect();
       if (cyRef.current) {
         cyRef.current.destroy();
         cyRef.current = null;
@@ -293,26 +301,18 @@ export default function NetworkGraph({ data }: { data: any }) {
 
   if (!data?.nodes?.length) {
     return (
-      <div className="p-4 w-full h-full flex flex-col items-center justify-center gap-4 relative">
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_rgba(0,255,136,0.05)_0%,_transparent_60%)]" />
-        <div className="w-24 h-24 rounded-full bg-[#111827]/80 border border-[#00ff88]/30 flex items-center justify-center relative z-10 backdrop-blur-xl shadow-[0_0_30px_rgba(0,255,136,0.2)]">
-          <Sparkles className="w-10 h-10 text-[#00ff88] opacity-90 animate-pulse" />
-        </div>
-        <p className="text-lg text-white font-semibold relative z-10 drop-shadow-md">No network data generated for this query.</p>
-        <p className="text-sm text-[#8ba3be] relative z-10 text-center">
-          Try asking: <span className="text-[#00ff88] font-semibold">&quot;Show criminal network for CYBER CRIME&quot;</span> or <span className="text-[#00ff88] font-semibold">&quot;Cases investigated by CHANDRAKALA M B&quot;</span>
-        </p>
+      <div className="grid h-full place-content-center justify-items-center gap-3 bg-[#080e0b] px-5 text-center">
+        <Network size={24} aria-hidden="true" className="text-[#28d782]" />
+        <p className="font-semibold text-[#edf4ef]">No matching relationships to display</p>
       </div>
     );
   }
 
-  const isInvestigatorTarget = data.target_type === "investigator";
-
   return (
-    <div className="w-full h-full bg-[#050a0e] relative overflow-hidden">
+    <div className="w-full h-full bg-[#080e0b] relative overflow-hidden">
       {/* Background grid */}
       <div
-        className="absolute inset-0 pointer-events-none z-0 grid-animated"
+        className="absolute inset-0 pointer-events-none z-0 "
         style={{
           backgroundImage:
             "linear-gradient(rgba(0,255,136,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,136,0.06) 1px, transparent 1px)",
@@ -327,21 +327,21 @@ export default function NetworkGraph({ data }: { data: any }) {
 
       {/* Interactive Path Trace Banner when a node/leaf is clicked */}
       {selectedPathNodes && selectedPathNodes.length > 0 && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 bg-[#0a1018]/95 border border-[#00ff88]/50 rounded-2xl px-4 py-2.5 z-30 shadow-[0_0_30px_rgba(0,255,136,0.3)] backdrop-blur-xl flex items-center space-x-3 max-w-xl animate-in fade-in">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#00ff88] bg-[#00ff88]/20 px-2 py-0.5 rounded whitespace-nowrap">
-            Leaf to Main Entity Path
+        <div className="absolute top-3 left-3 -translate-x-1/2 bg-[#101b14]/95 border border-[#28d782]/50 rounded-2xl px-4 py-2.5 z-30 shadow-[0_0_30px_rgba(0,255,136,0.3)] backdrop-blur-xl flex items-center space-x-3 max-w-[calc(100%-6rem)]">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-[#28d782] bg-[#28d782]/20 px-2 py-0.5 rounded whitespace-nowrap">
+            Selected path
           </span>
           <div className="flex items-center space-x-1.5 text-xs font-mono text-white overflow-x-auto py-0.5 scrollbar-none">
             {selectedPathNodes.map((label, idx) => (
               <React.Fragment key={idx}>
-                {idx > 0 && <ArrowRight className="w-3.5 h-3.5 text-[#00ff88] flex-shrink-0" />}
+                {idx > 0 && <ArrowRight className="w-3.5 h-3.5 text-[#28d782] flex-shrink-0" />}
                 <span
                   className={`px-2 py-0.5 rounded text-[11px] whitespace-nowrap ${
                     idx === 0
-                      ? "bg-[#00f0ff]/20 text-[#00f0ff] border border-[#00f0ff]/40 font-bold"
+                      ? "bg-[#a4efba]/20 text-[#a4efba] border border-[#a4efba]/40 font-bold"
                       : idx === selectedPathNodes.length - 1
-                      ? "bg-[#00ff88]/20 text-[#00ff88] border border-[#00ff88]/40 font-bold"
-                      : "bg-[#152233] text-[#e0e7ef] border border-[#1e3a50]"
+                      ? "bg-[#28d782]/20 text-[#28d782] border border-[#28d782]/40 font-bold"
+                      : "bg-[#25372b] text-[#edf4ef] border border-[#314337]"
                   }`}
                 >
                   {label}
@@ -351,7 +351,7 @@ export default function NetworkGraph({ data }: { data: any }) {
           </div>
           <button
             onClick={clearSelection}
-            className="p-1 hover:bg-[#152233] text-[#8ba3be] hover:text-white rounded-lg transition-colors cursor-pointer"
+            className="p-1 hover:bg-[#25372b] text-[#afc3b4] hover:text-white rounded-lg transition-colors cursor-pointer"
             title="Reset Path Selection"
           >
             <X className="w-4 h-4" />
@@ -359,32 +359,13 @@ export default function NetworkGraph({ data }: { data: any }) {
         </div>
       )}
 
-      {/* Target Title Badge (Top Left) */}
-      <div className="absolute top-16 left-4 bg-[#111827]/90 border border-[#1e293b] rounded-2xl px-4 py-2.5 z-20 shadow-xl backdrop-blur-md">
-        <div className="flex items-center space-x-2">
-          {isInvestigatorTarget ? (
-            <Shield className="w-4 h-4 text-[#3b82f6]" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 text-[#ef4444]" />
-          )}
-          <span className="text-xs font-bold text-white tracking-wide">
-            {isInvestigatorTarget ? "Investigative Work Network" : "Criminal Network Graph"}
-          </span>
-        </div>
-        {data.target && (
-          <p className="text-[11px] text-[#00ff88] font-mono mt-0.5">
-            Target: {data.target}
-          </p>
-        )}
-      </div>
-
       {/* Neon Legend */}
-      <div className="absolute bottom-3 left-3 bg-[#0a1018]/90 border border-[#152233] rounded-xl p-3 text-xs space-y-2 pointer-events-none z-20 backdrop-blur-md shadow-xl">
-        <p className="text-[10px] text-[#00ff88] font-semibold uppercase tracking-wider flex items-center space-x-1.5 mb-1">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#00ff88] animate-pulse" />
-          <span>Entity Legend (Click node to trace path)</span>
+      <div className="absolute bottom-3 left-3 bg-[#101b14]/90 border border-[#25372b] rounded-xl p-3 text-xs space-y-2 pointer-events-none z-20 backdrop-blur-md shadow-xl">
+        <p className="text-[10px] text-[#28d782] font-semibold uppercase tracking-wider flex items-center space-x-1.5 mb-1">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#28d782]" />
+          <span>{historical ? "Report counts by area" : "Case relationships"}</span>
         </p>
-        {Object.entries(NODE_COLORS).map(([type, color]) => (
+        {Object.entries(NODE_COLORS).filter(([type]) => data.nodes.some((node: { type: string }) => node.type === type)).map(([type, color]) => (
           <div key={type} className="flex items-center gap-2">
             <span
               className="w-3.5 h-3.5 rounded-full flex-shrink-0"
@@ -393,7 +374,7 @@ export default function NetworkGraph({ data }: { data: any }) {
                 boxShadow: `0 0 8px ${color}60`,
               }}
             />
-            <span className="text-[#8ba3be] capitalize">
+            <span className="text-[#afc3b4] capitalize">
               {type.replace("_", " ")}
             </span>
           </div>
@@ -401,14 +382,14 @@ export default function NetworkGraph({ data }: { data: any }) {
       </div>
 
       {/* Stats Badge */}
-      <div className="absolute top-16 right-4 bg-[#0a1018]/90 border border-[#152233] rounded-xl px-3 py-2 text-xs text-[#8ba3be] pointer-events-none z-20 font-mono space-y-0.5 backdrop-blur-md shadow-xl">
+      <div className="absolute top-3 right-4 bg-[#101b14]/90 border border-[#25372b] rounded-xl px-3 py-2 text-xs text-[#afc3b4] pointer-events-none z-20 font-mono space-y-0.5 backdrop-blur-md shadow-xl">
         <div className="flex items-center space-x-2">
-          <span className="text-[#4a6580]">NODES</span>
-          <span className="text-[#00ff88] font-bold">{data.nodes.length}</span>
+          <span className="text-[#a2b7a8]">NODES</span>
+          <span className="text-[#28d782] font-bold">{data.nodes.length}</span>
         </div>
         <div className="flex items-center space-x-2">
-          <span className="text-[#4a6580]">EDGES</span>
-          <span className="text-[#3b82f6] font-bold">{data.edges?.length ?? 0}</span>
+          <span className="text-[#a2b7a8]">EDGES</span>
+          <span className="text-[#74ca96] font-bold">{data.edges?.length ?? 0}</span>
         </div>
       </div>
     </div>

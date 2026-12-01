@@ -1,45 +1,26 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable react-hooks/set-state-in-effect */
 "use client";
 import React, { useState, useRef, useEffect } from "react";
-import { Send, Mic, Loader2, Plus, MessageSquare, ThumbsUp, ThumbsDown, Sparkles, X, Volume2, Sparkle } from "lucide-react";
-import axios from "axios";
+import { Send, Mic, Loader2, Plus, MessageSquare, ThumbsUp, ThumbsDown, Search, X, Volume2 } from "lucide-react";
 import { SUPPORTED_LANGUAGES } from "./LanguageSelector";
-import { apiFetch } from "@/lib/apiFetch";
+import { apiFetch, type Citation, type QueryAnswer } from "@/lib/apiFetch";
 
 interface Message {
   role: "user" | "agent";
+  citations?: Citation[];
   text: string;
   translated?: string;
-  language?: string;
   messageId?: number;          // DB message id — used for feedback submission
   feedback?: 1 | -1 | null;   // +1 = helpful, -1 = not helpful
 }
 
-// Client-side law enforcement phonetic vocabulary smoother
-const normalizePoliceJargon = (text: string): string => {
-  let norm = text;
-  const replacements: [RegExp, string][] = [
-    [/\b(fir|f\.i\.r\.|eff i ar|ef i ar)\b/gi, "FIR"],
-    [/\b(arms act|arm act|arm's act|arms act 1959)\b/gi, "ARMS ACT 1959"],
-    [/\b(cyber crime|cybercrime|cyber climb)\b/gi, "CYBER CRIME"],
-    [/\b(adugodi|a 2 go d|adugodi ps)\b/gi, "Adugodi PS"],
-    [/\b(kalasipalya|kalasi palya)\b/gi, "Kalasipalya PS"],
-    [/\b(banashankari|bana sankari)\b/gi, "Banashankari PS"],
-    [/\b(chandrakala|chandra kala|officer chandrakala)\b/gi, "CHANDRAKALA M B"],
-    [/\b(gokak|go kak)\b/gi, "Gokak Town PS"],
-    [/\b(kr puram|k r puram|k\.r\. puram)\b/gi, "K.R. Puram PS"],
-    [/\b(hal ps|h a l ps|h\.a\.l\. ps)\b/gi, "H.A.L. PS"],
-    [/\b(bengaluru|bangalore)\b/gi, "Bengaluru City"],
-    [/\b(mysuru|mysore)\b/gi, "Mysuru"],
-    [/\b(belagavi|belgaum)\b/gi, "Belagavi"],
-    [/\b(hubballi|hubli)\b/gi, "Hubballi-Dharwad"],
-  ];
-  for (const [pattern, replacement] of replacements) {
-    norm = norm.replace(pattern, replacement);
-  }
-  return norm;
+type HistoryMessage = {
+  id: number;
+  query: string;
+  answer_english: string;
+  answer_translated: string;
+  feedback: 1 | -1 | null;
+  citations: Citation[];
 };
 
 export default function ChatInterface({
@@ -49,13 +30,12 @@ export default function ChatInterface({
   onSessionChange,
 }: {
   language: string;
-  onQueryComplete: (data: any) => void;
+  onQueryComplete: (data: QueryAnswer | null) => void;
   activeSessionId?: number | null;
   onSessionChange?: (id: number | null) => void;
 }) {
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [history, setHistory] = useState<any[]>([]);
   const [sessionId, setSessionId] = useState<number | null>(activeSessionId ?? null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSessionLoading, setIsSessionLoading] = useState(false);
@@ -65,195 +45,134 @@ export default function ChatInterface({
   const [isAiTranscribing, setIsAiTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
-  const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageScroll = useRef<HTMLDivElement>(null);
+  const queryInput = useRef<HTMLInputElement>(null);
 
-  // All API calls go through /api/proxy/* (Next.js SSR proxy) to avoid CORS
-  const PROXY = "";
+  const requestGeneration = useRef(0);
+  const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === language);
   const nativeLabel = langMeta?.native ?? language;
 
   // Auto-scroll to latest message
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const container = messageScroll.current;
+    if (container) container.scrollTop = container.scrollHeight;
   }, [messages]);
 
   // Sync state when activeSessionId changes from parent
   useEffect(() => {
     if (activeSessionId === undefined) return;
+    requestGeneration.current += 1;
+    setIsLoading(false);
     setSessionId(activeSessionId);
     if (!activeSessionId) {
       setMessages([]);
-      setHistory([]);
+      setIsSessionLoading(false);
       return;
     }
 
-    const token = localStorage.getItem("token") || "";
+    const token = sessionStorage.getItem("token") || "";
+    let active = true;
     setIsSessionLoading(true);
-    apiFetch(`/api/sessions/${activeSessionId}`, { token })
+    apiFetch<{ messages: HistoryMessage[]; latest_result: QueryAnswer | null }>(`/api/sessions/${activeSessionId}`, { token })
       .then(({ ok, data }) => {
-        if (ok && data) {
+        if (!active) return;
+        if (ok) {
           const rawMsgs = data.messages || [];
           const loadedMsgs: Message[] = [];
-          const loadedHistory: any[] = [];
 
-          rawMsgs.forEach((m: any) => {
+          rawMsgs.forEach((m) => {
             loadedMsgs.push({ role: "user", text: m.query });
             loadedMsgs.push({
               role: "agent",
               text: m.answer_english || "",
               translated: m.answer_translated || "",
-              language: m.language || "English",
               messageId: m.id,
               feedback: m.feedback,
+              citations: m.citations,
             });
-            loadedHistory.push({ query: m.query, answer_english: m.answer_english });
           });
 
           setMessages(loadedMsgs);
-          setHistory(loadedHistory.slice(-5));
+          onQueryComplete(data.latest_result);
+        } else {
+          setMessages([{ role: "agent", text: "Could not load this demo session." }]);
         }
         setIsSessionLoading(false);
-      })
-      .catch(() => setIsSessionLoading(false));
-  }, [activeSessionId]);
-
-  const getSpeechLangCode = (lang: string): string => {
-    switch (lang.toLowerCase()) {
-      case "kannada": return "kn-IN";
-      case "hindi": return "hi-IN";
-      case "tamil": return "ta-IN";
-      case "telugu": return "te-IN";
-      case "marathi": return "mr-IN";
-      default: return "en-IN";
-    }
-  };
-
-  // Process recorded audio blob via Gemini 2.5 Flash Multimodal STT Backend API
-  const sendAudioToGeminiBackend = async (audioBlob: Blob) => {
-    if (audioBlob.size < 1000) return; // Skip tiny recordings
-    setIsAiTranscribing(true);
-    try {
-      const formData = new FormData();
-      formData.append("audio", audioBlob, "recording.webm");
-      formData.append("role", "Field Officer");
-
-      const res = await axios.post(`${PROXY}/api/proxy/voice-query`, formData, {
-        headers: { "Content-Type": "multipart/form-data" },
       });
+    return () => { active = false; };
+  }, [activeSessionId, onQueryComplete]);
 
-      if (res.data?.transcription) {
-        const highAccuracyText = normalizePoliceJargon(res.data.transcription);
-        setQuery(highAccuracyText);
-      }
-    } catch (err: any) {
-      console.warn("Backend Gemini STT note:", err?.response?.data?.detail || err.message);
-    } finally {
-      setIsAiTranscribing(false);
+  useEffect(() => () => {
+    if (voiceTimer.current) clearTimeout(voiceTimer.current);
+    const recorder = mediaRecorderRef.current;
+    if (recorder?.state === "recording") {
+      recorder.onstop = null;
+      recorder.stop();
+      recorder.stream.getTracks().forEach((track) => track.stop());
     }
-  };
+  }, []);
 
-  // Toggle voice recording with Web Speech + MediaRecorder dual engine
   const toggleVoiceRecording = async () => {
     setVoiceError(null);
-
-    // Stop recording if active
-    if (isListening) {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-        mediaRecorderRef.current.stop();
-      }
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch {}
-      }
-      setIsListening(false);
+    const currentRecorder = mediaRecorderRef.current;
+    if (currentRecorder?.state === "recording") {
+      currentRecorder.stop();
       return;
     }
-
-    // Start recording
-    audioChunksRef.current = [];
-
-    // 1. Request microphone stream for MediaRecorder audio capture
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-        stream.getTracks().forEach((track) => track.stop());
-        sendAudioToGeminiBackend(audioBlob);
-      };
-
-      mediaRecorder.start();
-      setIsListening(true);
-    } catch (err: any) {
-      console.warn("MediaRecorder mic access:", err);
+    if (isAiTranscribing) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setVoiceError("This browser cannot record audio. You can type a question.");
+      return;
     }
-
-    // 2. Start Web Speech API for real-time live typing feedback
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (SpeechRecognition) {
-      try {
-        const recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        recognition.lang = getSpeechLangCode(language);
-
-        recognition.onstart = () => {
-          setIsListening(true);
-        };
-
-        recognition.onresult = (event: any) => {
-          let interimTranscript = "";
-          let finalTranscript = "";
-
-          for (let i = event.resultIndex; i < event.results.length; ++i) {
-            if (event.results[i].isFinal) {
-              finalTranscript += event.results[i][0].transcript;
-            } else {
-              interimTranscript += event.results[i][0].transcript;
-            }
-          }
-
-          const rawText = finalTranscript || interimTranscript;
-          if (rawText) {
-            setQuery(normalizePoliceJargon(rawText));
-          }
-        };
-
-        recognition.onerror = (event: any) => {
-          console.warn("WebSpeech API event:", event.error);
-          if (event.error === "not-allowed" || event.error === "permission-denied") {
-            setVoiceError("Microphone blocked. Click the camera/mic icon in your address bar to allow.");
-          }
-        };
-
-        recognition.onend = () => {
-          // Handled by MediaRecorder stop
-        };
-
-        recognitionRef.current = recognition;
-        recognition.start();
-      } catch (err) {
-        console.warn("WebSpeech fallback error:", err);
-      }
+    const voice = await apiFetch<{ enabled: boolean }>("/api/voice/status", {
+      token: sessionStorage.getItem("token"),
+    });
+    if (!voice.ok || !voice.data.enabled) {
+      setVoiceError("Voice transcription is unavailable. You can type a question.");
+      return;
+    }
+    let stream: MediaStream | undefined;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recorder.ondataavailable = ({ data }) => {
+        if (data.size) audioChunksRef.current.push(data);
+      };
+      recorder.onstop = async () => {
+        if (voiceTimer.current) clearTimeout(voiceTimer.current);
+        recorder.stream.getTracks().forEach((track) => track.stop());
+        setIsListening(false);
+        const audio = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (!audio.size) return;
+        setIsAiTranscribing(true);
+        const result = await apiFetch<{ transcription: string }>("/voice-query", {
+          method: "POST", audio, token: sessionStorage.getItem("token"),
+        });
+        if (result.ok) setQuery(result.data.transcription);
+        else setVoiceError(result.error);
+        setIsAiTranscribing(false);
+      };
+      recorder.start();
+      setIsListening(true);
+      voiceTimer.current = setTimeout(() => {
+        if (recorder.state === "recording") recorder.stop();
+      }, 30000);
+    } catch {
+      stream?.getTracks().forEach((track) => track.stop());
+      setVoiceError("Could not start the microphone. Check the browser permission or type your question.");
     }
   };
 
   const startNewChat = () => {
+    requestGeneration.current += 1;
+    setIsLoading(false);
     setMessages([]);
-    setHistory([]);
     setSessionId(null);
     if (onSessionChange) onSessionChange(null);
     onQueryComplete(null);
@@ -261,170 +180,79 @@ export default function ChatInterface({
 
   const submitFeedback = async (msgIndex: number, value: 1 | -1) => {
     const msg = messages[msgIndex];
-    if (!msg.messageId || msg.feedback !== null) return;
-    try {
-      const token = localStorage.getItem("token") || "";
-      await apiFetch(`/api/feedback?message_id=${msg.messageId}&feedback=${value}`, { token });
-      setMessages((prev) =>
-        prev.map((m, i) => (i === msgIndex ? { ...m, feedback: value } : m))
-      );
-    } catch {
-      // ignore
+    if (!msg.messageId || msg.feedback != null) return;
+    const result = await apiFetch("/api/feedback", {
+      method: "POST",
+      token: sessionStorage.getItem("token"),
+      json: { message_id: msg.messageId, feedback: value },
+    });
+    if (result.ok) {
+      setMessages((prev) => prev.map((m) => (
+        m.messageId === msg.messageId ? { ...m, feedback: value } : m
+      )));
+    } else {
+      setVoiceError(result.error);
     }
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!query.trim()) return;
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const currentQuery = query.trim();
+    if (!currentQuery || isLoading || isSessionLoading || isListening || isAiTranscribing) return;
+    const generation = requestGeneration.current;
 
-    if (isListening) {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-        mediaRecorderRef.current.stop();
-      }
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch {}
-      }
-      setIsListening(false);
-    }
-
-    const currentQuery = query;
     setMessages((prev) => [...prev, { role: "user", text: currentQuery }]);
     setIsLoading(true);
     setQuery("");
-
-    try {
-      const token = localStorage.getItem("token") || "";
-      const API_URL =
-        process.env.NEXT_PUBLIC_API_URL ||
-        "https://pramana-api-50044352049.development.catalystappsail.in";
-
-      let data: any = null;
-
-      // Strategy 1: Direct backend GET with query params — CORS-safe simple request (NO OPTIONS preflight)
-      try {
-        const params = new URLSearchParams({
-          query: currentQuery,
-          language: language,
-          token: token,
-        });
-        if (sessionId) params.append("session_id", String(sessionId));
-        if (history.length > 0)
-          params.append("conversation_history", JSON.stringify(history));
-
-        const getRes = await fetch(
-          `${API_URL}/api/query?${params.toString()}`,
-          { method: "GET" }
-        );
-        if (getRes.ok) {
-          const json = await getRes.json();
-          if (json && json.answer_english) {
-            data = json;
-          }
-        }
-      } catch (e1: any) {
-        console.warn("[query] Strategy 1 GET failed:", e1?.message || e1);
-      }
-
-      // Strategy 2: Form-urlencoded POST fallback
-      if (!data) {
-        try {
-          const formBody = new URLSearchParams();
-          formBody.append("query", currentQuery);
-          formBody.append("language", language);
-          formBody.append("token", token);
-          if (sessionId) formBody.append("session_id", String(sessionId));
-          if (history.length > 0)
-            formBody.append("conversation_history", JSON.stringify(history));
-
-          const postRes = await fetch(
-            `${API_URL}/api/query?token=${token}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: formBody.toString(),
-            }
-          );
-          if (postRes.ok) {
-            const json = await postRes.json();
-            if (json && json.answer_english) data = json;
-          }
-        } catch (e2: any) {
-          console.warn("[query] Strategy 2 form POST failed:", e2?.message || e2);
-        }
-      }
-
-      if (data && data.answer_english) {
-        onQueryComplete(data);
-
-        if (data.session_id && !sessionId) {
-          setSessionId(data.session_id);
-          if (onSessionChange) onSessionChange(data.session_id);
-        }
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "agent",
-            text: data.answer_english,
-            translated: data.answer_translated || "",
-            language: data.language || language,
-            messageId: data.message_id ?? undefined,
-            feedback: null,
-          },
-        ]);
-
-        setHistory((prev) => [
-          ...prev.slice(-4),
-          { query: currentQuery, answer_english: data.answer_english },
-        ]);
-      } else {
-        const errMsg = data?.detail || "Could not retrieve a response. The AI agents are warming up — please try again in a moment.";
-        setMessages((prev) => [...prev, { role: "agent", text: errMsg }]);
-        onQueryComplete(null);
-      }
-    } catch (err: any) {
-      if (err.response?.status === 401) {
-        window.location.href = "/login";
-        return;
-      }
-      const detail = err.response?.data?.detail;
-      const errorText =
-        typeof detail === "string"
-          ? detail
-          : Array.isArray(detail)
-          ? detail.map((d: any) => d.msg || d.type || JSON.stringify(d)).join("; ")
-          : typeof detail === "object" && detail !== null
-          ? JSON.stringify(detail)
-          : err?.message || "Network Error: Could not reach backend server.";
-
-      setMessages((prev) => [...prev, { role: "agent", text: errorText }]);
+    const result = await apiFetch<QueryAnswer>("/api/query", {
+      method: "POST",
+      token: sessionStorage.getItem("token"),
+      json: { query: currentQuery, language, session_id: sessionId },
+    });
+    if (generation !== requestGeneration.current) return;
+    if (!result.ok) {
+      setMessages((prev) => [...prev, { role: "agent", text: result.error }]);
       onQueryComplete(null);
-    } finally {
       setIsLoading(false);
+      return;
     }
+    const data = result.data;
+    if (!sessionId) {
+      setSessionId(data.session_id);
+      onSessionChange?.(data.session_id);
+    }
+    onQueryComplete(data);
+    setMessages((prev) => [...prev, {
+      role: "agent",
+      text: data.answer_english,
+      translated: data.answer_translated,
+      citations: data.citations,
+      messageId: data.message_id,
+      feedback: null,
+    }]);
+    setIsLoading(false);
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#0a1018]">
+    <div className="flex flex-col h-full bg-[#0a110d]">
       {/* Chat Header */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#152233] bg-[#0a1018]/90 backdrop-blur-sm">
-        <div className="flex items-center space-x-2 text-xs text-[#4a6580]">
-          <MessageSquare className="w-3.5 h-3.5 text-[#00ff88]" />
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#26382c] bg-[#0a110d]/90 backdrop-blur-sm">
+        <div className="flex items-center space-x-2 text-xs text-[#9bae9f]">
+          <MessageSquare className="w-3.5 h-3.5 text-[#28d782]" />
           {sessionId ? (
-            <span className="text-[#4a6580]">
+            <span className="text-[#9bae9f]">
               Session{" "}
-              <span className="text-[#00ff88] font-mono font-semibold">
+              <span className="text-[#28d782] font-mono font-semibold">
                 #{sessionId}
               </span>
-              <span className="ml-1.5 text-[#00ff88] animate-pulse">● live</span>
             </span>
           ) : (
-            <span className="text-[#4a6580] italic">No active session</span>
+            <span className="text-[#9bae9f] italic">No active session</span>
           )}
         </div>
         <button
           onClick={startNewChat}
-          className="flex items-center space-x-1.5 text-xs bg-[#0f1923] hover:bg-[#152233] text-[#8ba3be] hover:text-[#00ff88] px-2.5 py-1.5 rounded-lg border border-[#1e3a50] hover:border-[rgba(0,255,136,0.2)] transition-all duration-300 cursor-pointer"
+          className="flex items-center space-x-1.5 text-xs bg-[#121e16] hover:bg-[#26382c] text-[#b2c3b7] hover:text-[#28d782] px-2.5 py-1.5 rounded-lg border border-[#314337] hover:border-[rgba(0,255,136,0.2)] transition-all duration-300 cursor-pointer"
           title="Start a new investigation session"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -433,22 +261,27 @@ export default function ChatInterface({
       </div>
 
       {/* Message Thread */}
-      <div className="flex-1 p-4 overflow-y-auto space-y-4">
+      <div ref={messageScroll} className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
         {isSessionLoading ? (
-          <div className="flex items-center justify-center h-full text-xs text-[#4a6580] space-x-2">
-            <Loader2 className="w-4 h-4 animate-spin text-[#00ff88]" />
+          <div className="flex items-center justify-center h-full text-xs text-[#9bae9f] space-x-2">
+            <Loader2 className="w-4 h-4 animate-spin text-[#28d782]" />
             <span>Loading investigation history...</span>
           </div>
         ) : messages.length === 0 ? (
-          <div className="text-center mt-16 space-y-3">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-[#0f1923] border border-[#152233] flex items-center justify-center mb-4 shadow-[0_0_20px_rgba(0,255,136,0.1)]">
-              <Sparkles className="w-8 h-8 text-[#00ff88] opacity-60 animate-pulse" />
+          <div className="mt-4 space-y-3">
+            <div className="grid h-9 w-9 place-items-center rounded-lg bg-[#13291c] text-[#62e5a0]">
+              <Search size={17} aria-hidden="true" />
             </div>
-            <p className="text-[#8ba3be] text-sm font-medium">Ask a question about FIRs, cases, or criminal networks.</p>
-            <p className="text-xs text-[#4a6580]">
-              Context-aware conversation active. Replies translated to{" "}
-              <span className="text-[#00ff88] font-semibold">{nativeLabel}</span>
-            </p>
+            <p className="text-sm font-semibold text-[#eff5ef]">Try a case search</p>
+            <div className="flex flex-wrap gap-2">
+              {["Theft in 2024", "Murder in 2023", "All FIR reports in 2024"].map((example) => (
+                <button type="button" key={example}
+                        className="rounded-md border border-[#2c4737] px-2 py-1.5 text-xs text-[#d0e5d6] hover:bg-[#193524]"
+                        onClick={() => { setQuery(example); queryInput.current?.focus(); }}>
+                  {example}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -460,36 +293,37 @@ export default function ChatInterface({
             }`}
           >
             <div
-              className={`max-w-[85%] rounded-2xl p-4 shadow-sm ${
+              className={`max-w-[85%] rounded-xl p-3.5 ${
                 m.role === "user"
-                  ? "bg-gradient-to-br from-[#00ff88] to-[#00cc6a] text-[#050a0e] rounded-br-none font-medium"
-                  : "bg-[#0f1923] text-[#e0e7ef] border border-[#1e3a50] rounded-bl-none"
+                  ? "bg-[#28d782] text-[#050a0e] rounded-br-none font-medium"
+                  : "bg-[#121e16] text-[#edf4ef] border border-[#314337] rounded-bl-none"
               }`}
             >
-              <p className="whitespace-pre-wrap text-sm">{m.text}</p>
+              <p lang={language === "Kannada" && m.translated ? "kn" : undefined} className="whitespace-pre-wrap text-sm">
+                {(language === "Kannada" && m.translated) || m.text}
+              </p>
 
-              {m.translated && m.language !== "English" && (
-                <div className={`mt-3 pt-3 border-t ${m.role === "user" ? "border-[rgba(5,10,14,0.2)]" : "border-[#152233]"}`}>
-                  <p className={`text-xs font-medium mb-1 ${m.role === "user" ? "text-[rgba(5,10,14,0.6)]" : "text-[#00ff88]"}`}>
-                    {SUPPORTED_LANGUAGES.find((l) => l.code === m.language)
-                      ?.native ?? m.language}{" "}
-                    ✦
-                  </p>
-                  <p className={`whitespace-pre-wrap text-sm ${m.role === "user" ? "text-[rgba(5,10,14,0.8)]" : "text-[#8ba3be]"}`}>
-                    {m.translated}
-                  </p>
-                </div>
+              {!!m.citations?.length && (
+                <details className="mt-3 text-xs text-[#b2c3b7]">
+                  <summary>Sources ({m.citations.length})</summary>
+                  <ul className="mt-2 space-y-1">
+                    {m.citations.map((source) => (
+                      <li key={source.source_id}>{source.source_id} · {source.station} · {source.crime_group} · {source.year}</li>
+                    ))}
+                  </ul>
+                </details>
               )}
+
             </div>
 
             {m.role === "agent" && m.messageId && (
               <div className="flex items-center space-x-1 mt-1 ml-1">
-                <span className="text-[10px] text-[#4a6580]">Helpful?</span>
+                <span className="text-[10px] text-[#9bae9f]">Helpful?</span>
                 <button
                   onClick={() => submitFeedback(i, 1)}
                   disabled={m.feedback !== null && m.feedback !== undefined}
                   title="Helpful"
-                  className={`p-1 rounded transition-colors ${m.feedback === 1 ? "text-[#00ff88]" : "text-[#4a6580] hover:text-[#00ff88] disabled:opacity-40"}`}
+                  className={`p-1 rounded transition-colors ${m.feedback === 1 ? "text-[#28d782]" : "text-[#9bae9f] hover:text-[#28d782] disabled:opacity-40"}`}
                 >
                   <ThumbsUp className="w-3.5 h-3.5" />
                 </button>
@@ -497,12 +331,12 @@ export default function ChatInterface({
                   onClick={() => submitFeedback(i, -1)}
                   disabled={m.feedback !== null && m.feedback !== undefined}
                   title="Not helpful"
-                  className={`p-1 rounded transition-colors ${m.feedback === -1 ? "text-red-400" : "text-[#4a6580] hover:text-red-400 disabled:opacity-40"}`}
+                  className={`p-1 rounded transition-colors ${m.feedback === -1 ? "text-[#b0dfbd]" : "text-[#9bae9f] hover:text-[#b0dfbd] disabled:opacity-40"}`}
                 >
                   <ThumbsDown className="w-3.5 h-3.5" />
                 </button>
                 {m.feedback !== null && m.feedback !== undefined && (
-                  <span className="text-[10px] text-[#4a6580] italic ml-1">recorded</span>
+                  <span className="text-[10px] text-[#9bae9f] italic ml-1">recorded</span>
                 )}
               </div>
             )}
@@ -511,55 +345,54 @@ export default function ChatInterface({
 
         {isLoading && (
           <div className="flex items-start">
-            <div className="bg-[#0f1923] rounded-2xl p-4 border border-[#1e3a50] flex items-center space-x-3 rounded-bl-none">
-              <Loader2 className="w-5 h-5 animate-spin text-[#00ff88]" />
-              <span className="text-sm text-[#8ba3be] font-medium tracking-wide">
-                Agents are investigating...
+            <div className="bg-[#121e16] rounded-2xl p-4 border border-[#314337] flex items-center space-x-3 rounded-bl-none">
+              <Loader2 className="w-5 h-5 animate-spin text-[#28d782]" />
+              <span className="text-sm text-[#b2c3b7] font-medium tracking-wide">
+                Searching the historical FIR dataset…
               </span>
             </div>
           </div>
         )}
 
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Input Bar */}
-      <div className="p-4 bg-[#0a1018] border-t border-[#152233] relative">
+      <div className="p-4 bg-[#0a110d] border-t border-[#26382c] relative">
         {/* Live Recording HUD Banner */}
         {isListening && (
-          <div className="mb-2 bg-red-950/90 border border-red-500/50 rounded-xl px-3 py-2 text-xs text-red-300 flex items-center justify-between animate-pulse shadow-lg">
+          <div className="mb-2 bg-[#17271e] border border-[#345643] rounded-xl px-3 py-2 text-xs text-[#b4e4c5] flex items-center justify-between animate-pulse shadow-lg">
             <div className="flex items-center space-x-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
-              <Volume2 className="w-4 h-4 text-red-400" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[#68eaa0] animate-ping" />
+              <Volume2 className="w-4 h-4 text-[#b0dfbd]" />
               <span className="font-semibold">Listening to Voice...</span>
-              <span className="text-[11px] text-red-400 font-mono">({nativeLabel})</span>
+              <span className="text-[11px] text-[#b0dfbd] font-mono">({nativeLabel})</span>
             </div>
             <button
               type="button"
               onClick={toggleVoiceRecording}
               className="text-[10px] underline hover:text-white font-medium cursor-pointer"
             >
-              Done / Refine AI
+              Transcribe recording
             </button>
           </div>
         )}
 
         {/* Gemini AI Transcribing Banner */}
         {isAiTranscribing && (
-          <div className="mb-2 bg-[#00ff88]/10 border border-[#00ff88]/40 rounded-xl px-3 py-2 text-xs text-[#00ff88] flex items-center space-x-2 animate-pulse shadow-lg">
-            <Sparkle className="w-4 h-4 text-[#00ff88] animate-spin" />
-            <span>Refining voice audio with Gemini 2.5 Multimodal AI...</span>
+          <div className="mb-2 bg-[#28d782]/10 border border-[#28d782]/40 rounded-xl px-3 py-2 text-xs text-[#28d782] flex items-center space-x-2 animate-pulse shadow-lg">
+            <Loader2 size={16} className="text-[#28d782] animate-spin" aria-hidden="true" />
+            <span>Transcribing demo audio with Gemini…</span>
           </div>
         )}
 
-        {/* Voice Error Alert */}
+        {/* Request feedback */}
         {voiceError && (
-          <div className="mb-2 bg-amber-950/90 border border-amber-500/40 rounded-xl px-3 py-2 text-xs text-amber-300 flex items-center justify-between shadow-lg">
+          <div className="mb-2 bg-[#152019] border border-[#485b4d] rounded-xl px-3 py-2 text-xs text-[#d7e7da] flex items-center justify-between shadow-lg">
             <span>{voiceError}</span>
             <button
               type="button"
               onClick={() => setVoiceError(null)}
-              className="text-amber-400 hover:text-white text-xs font-bold ml-2 cursor-pointer"
+              className="text-[#c0d4c5] hover:text-white text-xs font-bold ml-2 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -568,6 +401,8 @@ export default function ChatInterface({
 
         <form onSubmit={handleSubmit} className="relative flex items-center">
           <input
+            ref={queryInput}
+            aria-label="Case query"
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -576,40 +411,39 @@ export default function ChatInterface({
                 ? `Listening... speak in ${nativeLabel}`
                 : isAiTranscribing
                 ? `Gemini AI transcribing audio...`
-                : `Ask follow-ups... (reply in ${nativeLabel})`
+                : `Ask about the demo (reply in ${nativeLabel})`
             }
-            className={`w-full bg-[#0f1923] text-[#e0e7ef] rounded-full pl-5 pr-24 py-3 outline-none border transition-all duration-300 focus:shadow-[0_0_15px_rgba(0,255,136,0.08)] shadow-inner text-sm ${
-              isListening ? "border-red-500/80 shadow-[0_0_15px_rgba(239,68,68,0.2)]" : "border-[#1e3a50] focus:border-[#00ff88]"
+            className={`w-full bg-[#121e16] text-[#edf4ef] rounded-lg pl-3 pr-24 py-3 outline-none border transition-all duration-300 focus:shadow-[0_0_15px_rgba(0,255,136,0.08)] shadow-inner text-sm ${
+              isListening ? "border-[#57ce87] shadow-[0_0_15px_rgba(49,153,96,0.18)]" : "border-[#314337] focus:border-[#28d782]"
             }`}
           />
           <div className="absolute right-2 flex items-center space-x-1">
             <button
               type="button"
               onClick={toggleVoiceRecording}
+              aria-label={isListening ? "Stop recording" : "Record demo audio with Gemini"}
               className={`p-2 rounded-full transition-all duration-300 cursor-pointer ${
                 isListening
-                  ? "bg-red-500/20 text-red-400 border border-red-500/60 animate-pulse shadow-[0_0_15px_rgba(239,68,68,0.4)]"
-                  : "text-[#4a6580] hover:text-[#00ff88] hover:bg-[#152233]"
+                  ? "bg-[#68eaa0]/20 text-[#b0dfbd] border border-red-500/60 animate-pulse shadow-[0_0_15px_rgba(239,68,68,0.4)]"
+                  : "text-[#9bae9f] hover:text-[#28d782] hover:bg-[#26382c]"
               }`}
-              title={isListening ? "Stop voice recording" : "Record voice input"}
+              title={isListening ? "Stop and send demo audio to Gemini" : "Record demo audio for Gemini transcription"}
             >
               <Mic className="w-5 h-5" />
             </button>
 
             <button
               type="submit"
-              disabled={isLoading || !query.trim()}
-              className="p-2 bg-gradient-to-r from-[#00ff88] to-[#00cc6a] text-[#050a0e] rounded-full hover:shadow-[0_0_15px_rgba(0,255,136,0.3)] disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-300 shadow-md cursor-pointer"
+              aria-label="Search cases"
+              disabled={isLoading || isSessionLoading || isListening || isAiTranscribing || !query.trim()}
+              className="p-2 bg-[#28d782] text-[#050a0e] rounded-full hover:shadow-[0_0_15px_rgba(0,255,136,0.3)] disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-300 shadow-md cursor-pointer"
             >
               <Send className="w-5 h-5" />
             </button>
           </div>
         </form>
 
-        {/* Helper Voice Hint */}
-        <p className="text-[10px] text-[#4a6580] mt-1.5 text-center">
-          💡 <span className="text-[#8ba3be]">Tip:</span> Try speaking <span className="text-[#00ff88]">&quot;Show criminal network for CYBER CRIME&quot;</span> or <span className="text-[#00ff88]">&quot;Cases investigated by CHANDRAKALA M B&quot;</span>
-        </p>
+
       </div>
     </div>
   );

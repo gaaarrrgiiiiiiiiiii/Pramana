@@ -38,6 +38,8 @@ def _normalise_role(role: str) -> str:
         return "SCRB Analyst"
     if "inspector" in role_lower:
         return "Inspector"
+    if "superintendent" in role_lower:
+        return "Superintendent"
     return "Field Officer"
 
 
@@ -86,7 +88,7 @@ def check_rbac(user_query: str, role: str) -> dict:
                 }
 
     # Tier 3: Inspector Restrictions (L2)
-    elif normalised_role == "Inspector":
+    elif normalised_role in ("Inspector", "Superintendent"):
         for pattern, reason in INSPECTOR_BLOCKED_PATTERNS:
             if re.search(pattern, query_lower):
                 return {

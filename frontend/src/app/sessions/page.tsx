@@ -1,16 +1,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable react-hooks/set-state-in-effect */
 "use client";
 import React, { useEffect, useState, useMemo } from "react";
 import {
   Shield, ArrowLeft, Clock, User, FileText,
   Search, ChevronDown, MessageCircle, Calendar,
-  Eye, Lock, Users, BarChart3, Sparkles
+  Eye, Lock, Users, BarChart3
 } from "lucide-react";
 import Link from "next/link";
-import axios from "axios";
-import { apiFetch } from "@/lib/apiFetch";
+import { apiFetch, type DemoUser } from "@/lib/apiFetch";
 
 interface Session {
   id: number;
@@ -39,13 +37,17 @@ interface Message {
 
 // Role hierarchy — higher = more access
 const ROLE_HIERARCHY: Record<string, number> = {
-  "SCRB Analyst": 3,
+  "SCRB Analyst": 4,
+  "DGP": 4,
+  "Superintendent": 3,
   "Inspector": 2,
   "Field Officer": 1,
 };
 
 const ROLE_COLORS: Record<string, string> = {
   "SCRB Analyst": "bg-[rgba(168,85,247,0.1)] text-[#a855f7] border-[rgba(168,85,247,0.2)]",
+  "DGP": "bg-[#163629] text-[#a9f3c7] border-[#325542]",
+  "Superintendent": "bg-[#163629] text-[#8cdea9] border-[#325542]",
   "Inspector": "bg-[rgba(59,130,246,0.1)] text-[#3b82f6] border-[rgba(59,130,246,0.2)]",
   "Field Officer": "bg-[rgba(0,255,136,0.08)] text-[#00ff88] border-[rgba(0,255,136,0.15)]",
 };
@@ -73,41 +75,44 @@ export default function SessionsPage() {
 
 
   useEffect(() => {
-    const token = localStorage.getItem("token") || "";
-    const userStr = localStorage.getItem("user");
-    if (!userStr) { window.location.href = "/login"; return; }
-
-    const userObj = JSON.parse(userStr);
-    setCurrentUser(userObj);
-
-    // RBAC Guard: Only SCRB Analyst / DGP can view all sessions supervisory portal
-    if (userObj.role !== "SCRB Analyst" && userObj.role !== "DGP") {
-      window.location.href = "/my-history";
-      return;
+    const token = sessionStorage.getItem("token") || "";
+    if (!token) { window.location.replace("/login"); return; }
+    let active = true;
+    async function load() {
+      const access = await apiFetch<DemoUser>("/api/me", { token });
+      if (!active) return;
+      if (!access.ok || !access.data.can_review_all_sessions) {
+        window.location.replace("/my-history");
+        return;
+      }
+      setCurrentUser(access.data);
+      const result = await apiFetch<Session[]>("/api/sessions", { token });
+      if (!active) return;
+      const sessionList = result.ok ? result.data : [];
+      setSessions(sessionList);
+      if (sessionList.length > 0) setSelectedSessionId(sessionList[0].id);
+      setLoading(false);
     }
-
-    apiFetch("/api/sessions", { token })
-      .then(({ ok, data }) => {
-        const sessionList: Session[] = ok && Array.isArray(data) ? data : [];
-        setSessions(sessionList);
-        if (sessionList.length > 0) setSelectedSessionId(sessionList[0].id);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    void load();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
     if (!selectedSessionId) return;
-    const token = localStorage.getItem("token") || "";
+    const token = sessionStorage.getItem("token") || "";
+    let active = true;
+    setMessages([]);
     setMessagesLoading(true);
-    apiFetch(`/api/sessions/${selectedSessionId}`, { token })
+    apiFetch<{ messages: Message[] }>(`/api/sessions/${selectedSessionId}`, { token })
       .then(({ ok, data }) => {
+        if (!active) return;
         if (ok && data) {
           setMessages(data.messages || []);
         }
         setMessagesLoading(false);
       })
-      .catch(() => setMessagesLoading(false));
+      .catch(() => { if (active) setMessagesLoading(false); });
+    return () => { active = false; };
   }, [selectedSessionId]);
 
   const userRole = currentUser?.role || "Field Officer";
@@ -120,7 +125,7 @@ export default function SessionsPage() {
         s.title.toLowerCase().includes(search.toLowerCase()) ||
         s.full_name.toLowerCase().includes(search.toLowerCase()) ||
         s.badge_number.toLowerCase().includes(search.toLowerCase()) ||
-        s.district.toLowerCase().includes(search.toLowerCase());
+        (s.district || "").toLowerCase().includes(search.toLowerCase());
       const matchRole = filterRole === "All" || s.user_role === filterRole;
       return matchSearch && matchRole;
     });
@@ -129,7 +134,9 @@ export default function SessionsPage() {
   // Access scope description
   const accessDescription = ({
     "SCRB Analyst": "Full access · All officer sessions statewide",
-    "Inspector": "Partial access · Your sessions + Field Officers in your district",
+    "DGP": "Full access · All officer sessions statewide",
+    "Superintendent": "Own sessions only",
+    "Inspector": "Own sessions only",
     "Field Officer": "Own sessions only",
   } as Record<string, string>)[userRole] || "Limited access";
 
@@ -158,7 +165,7 @@ export default function SessionsPage() {
               <Eye className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="font-bold text-base text-white">Supervisory Audit Portal</h1>
+              <h1 className="font-bold text-base text-white">Statewide session review</h1>
               <p className="text-[10px] text-[#4a6580] uppercase tracking-wider">{accessDescription}</p>
             </div>
           </div>
@@ -227,6 +234,8 @@ export default function SessionsPage() {
                 >
                   <option value="All">All Roles</option>
                   <option value="SCRB Analyst">SCRB Analyst</option>
+                  <option value="DGP">DGP</option>
+                  <option value="Superintendent">Superintendent</option>
                   <option value="Inspector">Inspector</option>
                   <option value="Field Officer">Field Officer</option>
                 </select>

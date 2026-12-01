@@ -1,0 +1,14 @@
+.empty { margin: 0; color: #a8b4ab; font-size: 13px; line-height: 1.5; }
+.timeline { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.timeline li { display: flex; align-items: center; gap: 8px; color: #e0eee3; font-size: 12px; line-height: 1.4; }
+.mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 1px solid #264637;
+  border-radius: 7px;
+  background: #11251a;
+  color: #6be8a0;
+}

@@ -2,6 +2,16 @@
 
 Pramana explores historical FIR totals in Kannada or English, maps aggregate hotspots, and shows crime totals by reporting area. PostgreSQL holds the aggregate dataset and session history. Gemini is optional for voice transcription.
 
+[Open the live Pramana demo](https://pramana-ui.onrender.com/)
+
+## Screenshots
+
+![Pramana landing page](docs/screenshots/landing.png)
+
+The Inspector dashboard shows a Bengaluru theft query, its aggregate hotspots, and the reporting-area graph.
+
+![Pramana Inspector dashboard with case search, Bengaluru hotspots, and reporting-area graph](docs/screenshots/dashboard.png)
+
 ## Local setup
 
 Use Python 3.12, Node.js 22, and a dedicated PostgreSQL database. Create a database named `pramana_demo` and three PostgreSQL identities. The migration identity owns the database and creates the schema. The writer and reader identities are separate, unprivileged login roles with distinct passwords. The migration grants them the required schema and object privileges.

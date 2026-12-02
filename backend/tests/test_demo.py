@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from jose import jwt
+import jwt
 from psycopg2 import OperationalError
 
 from auth import TOKEN_ISSUER

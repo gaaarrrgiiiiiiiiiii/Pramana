@@ -3,9 +3,9 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 
 from db import get_db_cursor
@@ -54,22 +54,26 @@ def unauthorized():
     return HTTPException(401, "Sign in with a valid demo account", headers={"WWW-Authenticate": "Bearer"})
 
 
-def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+def get_session_identity(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> tuple[int, str]:
     if credentials is None:
         raise unauthorized()
     try:
         payload = jwt.decode(
             credentials.credentials, signing_key(), algorithms=["HS256"],
             issuer=TOKEN_ISSUER, audience=TOKEN_ISSUER,
-            options={"require_exp": True, "require_sub": True},
+            options={"require": ["exp", "sub", "jti"]},
         )
         user_id = int(payload["sub"])
-        session_key = payload.get("jti")
+        session_key = payload["jti"]
         if not session_key:
             raise ValueError("Missing token identifier")
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise unauthorized() from None
+    return user_id, session_key
 
+
+def get_current_user(identity: tuple[int, str] = Depends(get_session_identity)):
+    user_id, session_key = identity
     with get_db_cursor() as cursor:
         cursor.execute(
             f"SELECT {USER_FIELDS} FROM users WHERE id = %s AND enabled AND "
@@ -142,12 +146,12 @@ def issue_login(cursor, request, user, key, expires_at):
 
 @router.post("/api/logout", status_code=204)
 def logout(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    identity: tuple[int, str] = Depends(get_session_identity),
     current_user: dict = Depends(get_current_user),
 ):
-    payload = jwt.get_unverified_claims(credentials.credentials)
+    _, session_key = identity
     with get_db_cursor(commit=True) as cursor:
-        cursor.execute("DELETE FROM login_sessions WHERE token_id = %s AND user_id = %s", (payload["jti"], current_user["id"]))
+        cursor.execute("DELETE FROM login_sessions WHERE token_id = %s AND user_id = %s", (session_key, current_user["id"]))
 
 
 @router.get("/api/me")

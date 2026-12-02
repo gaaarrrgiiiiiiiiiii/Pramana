@@ -1,7 +1,7 @@
 "use client";
 
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, BadgeCheck, CircleAlert, LoaderCircle, Shield, ShieldCheck } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -23,7 +23,14 @@ export default function LoginPage() {
   const [demoRole, setDemoRole] = useState<DemoRole>("inspector");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState<"demo" | "credentials" | null>(null);
+  const [slowSignIn, setSlowSignIn] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    if (!loading) return;
+    const timer = window.setTimeout(() => setSlowSignIn(true), 7000);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   const signIn = async (
     mode: "demo" | "credentials",
@@ -31,11 +38,12 @@ export default function LoginPage() {
   ) => {
     if (loading) return;
     setLoading(mode);
+    setSlowSignIn(false);
     setError("");
 
     const result = await apiFetch<{ access_token: string; user: DemoUser }>(
       mode === "demo" ? "/api/demo-login" : "/api/login",
-      { method: "POST", json: payload },
+      { method: "POST", json: payload, timeoutMs: 95000 },
     );
     if (result.ok) {
       sessionStorage.setItem("token", result.data.access_token);
@@ -140,6 +148,9 @@ export default function LoginPage() {
                 <CircleAlert size={17} aria-hidden="true" />
                 {error}
               </div>
+            )}
+            {loading && slowSignIn && (
+              <p className={styles.intro} role="status">The server may be waking up. The first sign-in can take about a minute.</p>
             )}
             {demoEnabled ? (
               <>

@@ -71,7 +71,11 @@ async def database_unavailable(request: Request, error: psycopg2.Error):
 
 @app.get("/health/live")
 def liveness():
-    return {"status": "alive", "version": app.version, "revision": os.environ.get("PRAMANA_REVISION", "unknown")}
+    return {"status": "alive", "version": app.version, "revision": release_revision()}
+
+
+def release_revision():
+    return os.environ.get("PRAMANA_REVISION") or os.environ.get("RENDER_GIT_COMMIT", "unknown")
 
 
 @app.get("/health")
@@ -90,7 +94,7 @@ def readiness():
         return JSONResponse({"status": "degraded", "database": "unavailable"}, status_code=503)
     if len(os.environ.get("JWT_SECRET", "").encode()) < 32:
         return JSONResponse({"status": "degraded", "authentication": "unconfigured"}, status_code=503)
-    return {"status": "ready", "database": "ready", "voice": "configured" if voice_key() else "disabled", "revision": os.environ.get("PRAMANA_REVISION", "unknown")}
+    return {"status": "ready", "database": "ready", "voice": "configured" if voice_key() else "disabled", "revision": release_revision()}
 
 
 class QueryRequest(BaseModel):

@@ -24,6 +24,12 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "alive")
 
+    def test_liveness_reports_host_commit_and_allows_local_override(self):
+        with patch.dict(os.environ, {"PRAMANA_REVISION": "", "RENDER_GIT_COMMIT": "host-commit"}):
+            self.assertEqual(self.client.get("/health/live").json()["revision"], "host-commit")
+        with patch.dict(os.environ, {"PRAMANA_REVISION": "local", "RENDER_GIT_COMMIT": "host-commit"}):
+            self.assertEqual(self.client.get("/health/live").json()["revision"], "local")
+
     def test_readiness_reports_database_without_error_details(self):
         with patch("main.get_db_cursor", side_effect=OperationalError("sensitive details")):
             response = self.client.get("/health/ready")

@@ -1,20 +1,12 @@
-/**
- * server.js — Simple static file server for Zoho Catalyst Slate.
- *
- * Next.js with output: "export" generates a static `out/` folder.
- * Slate doesn't support `next start` in static export mode, so this
- * lightweight HTTP server serves the pre-built static assets.
- *
- * Port is provided by Slate via $ZC_SLATE_PORT env variable.
- */
+// Serve the Next.js static export for local preview and browser tests.
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const PORT = Number(process.env.ZC_SLATE_PORT || process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 3000);
 const OUT_DIR = fileURLToPath(new URL("./out", import.meta.url));
-const HOST = process.env.ZC_SLATE_PORT ? "0.0.0.0" : "127.0.0.1";
+const HOST = process.env.BIND_HOST || "127.0.0.1";
 
 const MIME_TYPES = {
   ".html": "text/html",

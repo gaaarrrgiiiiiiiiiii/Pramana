@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node write-release.mjs",
     "start": "node server.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",

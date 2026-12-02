@@ -4,7 +4,7 @@ Pramana explores historical FIR totals in Kannada or English, maps aggregate hot
 
 ## Local setup
 
-Use Python 3.10, Node.js 22, and a dedicated PostgreSQL database. Create a database named `pramana_demo` and three PostgreSQL identities. The migration identity owns the database and creates the schema. The writer and reader identities are separate, unprivileged login roles with distinct passwords. The migration grants them the required schema and object privileges.
+Use Python 3.12, Node.js 22, and a dedicated PostgreSQL database. Create a database named `pramana_demo` and three PostgreSQL identities. The migration identity owns the database and creates the schema. The writer and reader identities are separate, unprivileged login roles with distinct passwords. The migration grants them the required schema and object privileges.
 
 In `backend`, copy `.env.example` to `.env`. Fill the three database URLs and assign a random signing key of at least 32 bytes. Set passwords of at least 12 characters for whichever demo accounts you want to seed. Leaving a password blank skips that account. The seed is repeatable and preserves existing passwords.
 
@@ -72,12 +72,35 @@ npm run test:unit
 
 To run the browser suite locally, start the FIR API with one-click demo access enabled and build the frontend with the API URL and `NEXT_PUBLIC_DEMO_LOGIN=true`. The backend integration suite seeds a disposable PostgreSQL database. Use the same test database and the configured Field Officer, Analyst and DGP fixture passwords for the browser suite. Run `npx playwright install chromium` and `npm run test:e2e`.
 
-## Zoho staging and release
+## Deploy on Render with Neon PostgreSQL
 
-1. Provision a fresh, empty PostgreSQL database for staging and create separate migration, writer and reader credentials. Run the migrations and FIR aggregate import against that database from a controlled host. The serving instance needs only the writer and reader URLs and the signing key.
-2. Build the AppSail Python package for the target runtime. Install dependencies during the build using `python -m pip install -r requirements.txt --target lib`. Start the packaged API with `python startup.py`. Configure the runtime database URLs, signing key, exact Slate origin in `PRAMANA_ALLOWED_ORIGINS`, and commit SHA as `PRAMANA_REVISION`. Check AppSail logs if the DB is unreachable. Enable Gemini voice only after confirming that the provider account is ready and approved for demo audio.
-3. Build Slate with Node.js 22, `npm ci`, `npm run build`, output `out`, and `NEXT_PUBLIC_API_URL` set to the AppSail staging URL. Verify an authorized browser request across the two origins.
-4. Verify `/health/live` and `/health/ready`, compare the returned revision to the release commit, then smoke-test sign-in, query, citations, map, graph, history and feedback. Test voice if enabled. Promote the approved build after the staging smoke passes.
-5. Retain the last verified build and database snapshot. If the new release fails, route users back to that build or take the demo offline while restoring. Schedule `python retention.py` daily with a maintenance credential and monitor its exit status.
+The [Render Blueprint](render.yaml) defines a free FastAPI web service and a static Next.js site. Use a separate Neon PostgreSQL project for the demo. Render builds the services from GitHub after CI passes. The free API can take about a minute to wake after inactivity.
 
-See the [demo data policy](DATA_POLICY.md), [AppSail configuration](https://docs.catalyst.zoho.com/en/serverless/help/appsail/appsail-configurations/), and [Slate Git deployment guide](https://docs.catalyst.zoho.com/en/slate/help/git-integration/deploy-from-public-repository/).
+1. Create a Neon Free project. From a trusted machine, connect as the database owner through the direct TLS endpoint. Create two ordinary login roles and set their passwords interactively with psql.
+
+   ```sql
+   CREATE ROLE pramana_writer LOGIN;
+   CREATE ROLE pramana_reader LOGIN;
+   \password pramana_writer
+   \password pramana_reader
+   ```
+
+   Configure the connection variables in [backend/.env.example](backend/.env.example) on the import machine. Use the owner connection for `PRAMANA_DEMO_MIGRATION_URL` and the other two roles for the API DSNs. Set assigned demo passwords locally before running the migration. Use Neon TLS connection settings for all three URLs.
+
+   ```sh
+   cd backend
+   python migrations.py
+   python import_fir_counts.py "/path/to/FIR_Details_Data.csv"
+   ```
+
+2. Connect this repository to Render as a Blueprint. Set `PRAMANA_DEMO_DATABASE_URL` and `PRAMANA_DEMO_READER_URL` on the API. Set `PRAMANA_ALLOWED_ORIGINS` to the exact static site's HTTPS origin, with no trailing slash. Set `NEXT_PUBLIC_API_URL` on the static site to the API's HTTPS origin and rebuild after any change to it. If Render assigns different hostnames, use the assigned hosts in both variables. Render generates the signing secret. Keep the migration credential and raw CSV on the import machine.
+
+3. Verify the API revision, database readiness, frontend routes, and CORS.
+
+   ```sh
+   python scripts/check_release.py --frontend https://FRONTEND.onrender.com --api https://API.onrender.com --revision FULL_GIT_SHA
+   ```
+
+   Sign in and confirm historical FIR search, the hotspot map and graph, saved chats, and DGP-only audit access. The Blueprint starts with guest sign-in and voice disabled. To offer public one-click access on the isolated demo, set both `PRAMANA_ENABLE_DEMO_LOGIN` and `NEXT_PUBLIC_DEMO_LOGIN` to `true` in the Blueprint and redeploy.
+
+Use `python retention.py` from a trusted maintenance environment with the migration connection for the data-retention schedule. See the [data policy](DATA_POLICY.md), [Render Blueprint reference](https://render.com/docs/blueprint-spec), and [Neon connection guide](https://neon.com/docs/connect/connect-from-any-app).

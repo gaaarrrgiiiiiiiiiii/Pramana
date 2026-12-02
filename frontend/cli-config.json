@@ -1,5 +1,0 @@
-{
-  "dev_command": "PORT=$ZC_SLATE_PORT npm run dev",
-  "build_command": "npm run build",
-  "start_command": "npm start"
-}

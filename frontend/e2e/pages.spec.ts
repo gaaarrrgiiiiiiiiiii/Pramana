@@ -32,6 +32,9 @@ test("root, public landing page, login, and protected page redirects work", asyn
   expect((await request.get("/missing-page")).status()).toBe(404);
   expect((await request.post("/landing")).status()).toBe(405);
   expect((await request.head("/landing")).ok()).toBeTruthy();
+  const release = await request.get("/release.json");
+  expect(release.ok()).toBeTruthy();
+  expect(await release.json()).toMatchObject({ revision: expect.any(String), apiOrigin: expect.any(String) });
 });
 
 test("assigned DGP can review statewide sessions and sign-ins", async ({ page }) => {

@@ -5,6 +5,7 @@ type FetchOptions = {
   json?: unknown;
   audio?: Blob;
   token?: string | null;
+  timeoutMs?: number;
 };
 
 export type Citation = {
@@ -59,7 +60,7 @@ type FetchResult<T> =
 
 export async function apiFetch<T = unknown>(
   path: string,
-  { method = "GET", json, audio, token }: FetchOptions = {},
+  { method = "GET", json, audio, token, timeoutMs = 25000 }: FetchOptions = {},
 ): Promise<FetchResult<T>> {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -71,7 +72,7 @@ export async function apiFetch<T = unknown>(
       headers,
       body: audio ?? (json === undefined ? undefined : JSON.stringify(json)),
       cache: "no-store",
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 401 && token && typeof window !== "undefined" && sessionStorage.getItem("token") === token) {
       sessionStorage.removeItem("token");

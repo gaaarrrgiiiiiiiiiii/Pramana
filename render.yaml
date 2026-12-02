@@ -1,0 +1,65 @@
+services:
+  - type: web
+    name: pramana-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python startup.py
+    healthCheckPath: /health/live
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+      - key: PRAMANA_BIND_HOST
+        value: "0.0.0.0"
+      - key: PRAMANA_DEMO_DATABASE_URL
+        sync: false
+      - key: PRAMANA_DEMO_READER_URL
+        sync: false
+      - key: PRAMANA_ALLOWED_ORIGINS
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PRAMANA_ENABLE_DEMO_LOGIN
+        value: "false"
+      - key: PRAMANA_ENABLE_VOICE
+        value: "false"
+
+  - type: web
+    name: pramana-ui
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./out
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_DEMO_LOGIN
+        value: "false"
+    headers:
+      - path: /release.json
+        name: Cache-Control
+        value: no-store
+    routes:
+      - type: rewrite
+        source: /landing
+        destination: /landing.html
+      - type: rewrite
+        source: /login
+        destination: /login.html
+      - type: rewrite
+        source: /dashboard
+        destination: /dashboard.html
+      - type: rewrite
+        source: /my-history
+        destination: /my-history.html
+      - type: rewrite
+        source: /sessions
+        destination: /sessions.html
+      - type: rewrite
+        source: /audit-history
+        destination: /audit-history.html

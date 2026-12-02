@@ -84,7 +84,7 @@ To run the browser suite locally, start the FIR API with one-click demo access e
 
 ## Deploy on Render with Neon PostgreSQL
 
-The [Render Blueprint](render.yaml) defines a free FastAPI web service and a static Next.js site. Use a separate Neon PostgreSQL project for the demo. Render builds the services from GitHub after CI passes. The free API can take about a minute to wake after inactivity.
+The [Render Blueprint](render.yaml) defines a free FastAPI web service and a static Next.js site. Use a separate Neon PostgreSQL project for the demo. A connected GitHub repository enables deployments after CI passes. If you added the Blueprint using its public repository URL, deploy the latest commit manually from each service's Render dashboard after CI passes. The free API can take about a minute to wake after inactivity.
 
 1. Create a Neon Free project. From a trusted machine, connect as the database owner through the direct TLS endpoint. Create two ordinary login roles and set their passwords interactively with psql.
 
